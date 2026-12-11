@@ -1,0 +1,172 @@
+// lisa: one command for the lisa tools. `lisa code` runs the coding agent (the default), `lisa serve` the
+// OpenAI-compatible server, `lisa run` the engine's own generation command line. `lisa` alone on a terminal asks:
+// the command, a model from the Hugging Face cache and, for code, the context mode.
+#include "ui.h"
+#include <dirent.h>
+#include <glob.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int code_main(int argc, char **argv);
+int serve_main(int argc, char **argv);
+int run_main(int argc, char **argv);
+
+static const char *usage =
+    "usage: lisa [command] [options]\n"
+    "\n"
+    "  code    a coding agent in the terminal (the default command)        lisa code --help\n"
+    "  serve   an OpenAI-compatible HTTP server (/v1/chat/completions)     lisa serve --help\n"
+    "  run     generate from prompts with the engine directly              lisa run -p 'Hello' -n 64\n"
+    "  models  the supported models in the Hugging Face cache, for -m\n"
+    "\n"
+    "Every command loads Qwen 4 35B-A3B (unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M) unless -m names another model.\n"
+    "On a terminal, lisa alone lets you choose the command, the model and the context mode.\n";
+
+#define DEFAULT_MODEL "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+
+// The architecture a GGUF file declares (general.architecture, its first key in practice), or "".
+static void gguf_arch(const char *path, char *out, size_t cap) {
+    out[0] = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char magic[4];
+    uint32_t ver, type;
+    uint64_t nt, nkv, kl, vl;
+    char key[64];
+    if (fread(magic, 1, 4, f) == 4 && !memcmp(magic, "GGUF", 4) && fread(&ver, 4, 1, f) && fread(&nt, 8, 1, f) &&
+        fread(&nkv, 8, 1, f) && nkv && fread(&kl, 8, 1, f) && kl < sizeof key && fread(key, 1, kl, f) == kl) {
+        key[kl] = 0;
+        if (!strcmp(key, "general.architecture") && fread(&type, 4, 1, f) && type == 8 && fread(&vl, 8, 1, f) && vl < cap)
+            out[fread(out, 1, vl, f)] = 0;
+    }
+    fclose(f);
+}
+
+typedef struct { char id[256], label[160], desc[160]; int ok; } Model;
+
+// GGUF models in the Hugging Face cache: one per quant directory of each repository's main snapshot.
+static int cached_models(Model *m, int max) {
+    const char *home = getenv("HOME");
+    char hub[1024];
+    snprintf(hub, sizeof hub, "%s/.cache/huggingface/hub", home ? home : "");
+    DIR *d = opendir(hub);
+    if (!d) return 0;
+    int n = 0;
+    for (struct dirent *e; (e = readdir(d)) && n < max;) {
+        if (strncmp(e->d_name, "models--", 8)) continue;
+        char repo[256], path[2048], ref[128] = {0};
+        snprintf(repo, sizeof repo, "%s", e->d_name + 8); // org--name -> org/name
+        char *sep = strstr(repo, "--");
+        if (!sep) continue;
+        *sep = '/';
+        memmove(sep + 1, sep + 2, strlen(sep + 2) + 1);
+        snprintf(path, sizeof path, "%s/%s/refs/main", hub, e->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        if (!fgets(ref, sizeof ref, f)) ref[0] = 0;
+        fclose(f);
+        ref[strcspn(ref, "\n")] = 0;
+        snprintf(path, sizeof path, "%s/%s/snapshots/%s/*/*.gguf", hub, e->d_name, ref);
+        glob_t g;
+        if (glob(path, 0, NULL, &g)) continue;
+        for (size_t i = 0; i < g.gl_pathc && n < max; i++) {
+            char *file = g.gl_pathv[i], *slash = strrchr(file, '/');
+            *slash = 0;
+            Model *x = &m[n];
+            snprintf(x->id, sizeof x->id, "%s:%s", repo, strrchr(file, '/') + 1);
+            *slash = '/';
+            int dup = 0;
+            for (int k = 0; k < n; k++) dup |= !strcmp(m[k].id, x->id);
+            if (dup) continue; // split parts of one quant
+            // size: every file of the quant (split parts included)
+            double gb = 0;
+            char pat[2100];
+            snprintf(pat, sizeof pat, "%.*s/*.gguf", (int)(slash - file), file);
+            glob_t q;
+            if (!glob(pat, 0, NULL, &q)) { for (size_t k = 0; k < q.gl_pathc; k++) { struct stat st; if (!stat(q.gl_pathv[k], &st)) gb += st.st_size / 1e9; } globfree(&q); }
+            char arch[64];
+            gguf_arch(file, arch, sizeof arch);
+            x->ok = !strncmp(arch, "qwen4", 5);
+            if (!x->ok) continue; // the engine runs Qwen 4 only
+            snprintf(x->label, sizeof x->label, "%s", x->id);
+            snprintf(x->desc, sizeof x->desc, "%.1f GB · %s", gb, arch);
+            n++;
+        }
+        globfree(&g);
+    }
+    closedir(d);
+    return n;
+}
+
+static int cmp_model(const void *a, const void *b) {
+    const Model *x = a, *y = b;
+    if (x->ok != y->ok) return y->ok - x->ok;
+    int dx = !strcmp(x->id, DEFAULT_MODEL), dy = !strcmp(y->id, DEFAULT_MODEL);
+    if (dx != dy) return dy - dx;
+    return strcmp(x->id, y->id);
+}
+
+// lisa alone on a terminal: choose, then run the command as if it had been typed.
+static int launcher(char *argv0) {
+    ui_init();
+    ui_clear();
+    static const char *cmds[] = {"code", "serve", "run", NULL};
+    static const char *cdesc[] = {"a coding agent in this terminal", "an OpenAI-compatible HTTP server",
+                                  "chat with the engine directly", NULL};
+    int c = ui_pick("What do you want to run?", cmds, cdesc, 0);
+    if (c < 0) { ui_end(); return 0; }
+
+    static Model m[64];
+    int n = cached_models(m, 64);
+    qsort(m, n, sizeof *m, cmp_model);
+    const char *items[65], *descs[65];
+    for (int i = 0; i < n; i++) { items[i] = m[i].label; descs[i] = m[i].desc; }
+    items[n] = descs[n] = NULL;
+    const char *model = DEFAULT_MODEL;
+    if (n) {
+        int k = ui_pick("Which model?", items, descs, 0);
+        if (k < 0) { ui_end(); return 0; }
+        model = m[k].id;
+    } else ui_printf("  \033[38;5;246mno supported model in the Hugging Face cache; using %s\033[0m", DEFAULT_MODEL);
+
+    char *args[8] = {argv0, "-m", (char *)model};
+    int na = 3;
+    if (c == 0) {
+        static const char *modes[] = {"classic", "smart", NULL};
+        static const char *mdesc[] = {"one growing conversation, compacted when full",
+                                      "compiled contexts per loop, a memory store, verified tasks (git repository)", NULL};
+        int k = ui_pick("Which context mode?", modes, mdesc, 0);
+        if (k < 0) { ui_end(); return 0; }
+        args[na++] = "--context";
+        args[na++] = (char *)modes[k];
+    }
+    if (c == 2) args[na++] = "-c";
+    args[na] = NULL;
+    ui_end();
+    return c == 0 ? code_main(na, args) : c == 1 ? serve_main(na, args) : run_main(na, args);
+}
+
+int main(int argc, char **argv) {
+    if (argc == 1 && isatty(0) && isatty(1)) return launcher(argv[0]);
+    const char *cmd = argc > 1 ? argv[1] : "code";
+    if (!strcmp(cmd, "help") || !strcmp(cmd, "-h") || !strcmp(cmd, "--help")) { fputs(usage, stdout); return 0; }
+    if (cmd[0] == '-') return code_main(argc, argv); // options alone: lisa code
+    if (!strcmp(cmd, "models")) {
+        static Model m[256];
+        int n = cached_models(m, 256);
+        qsort(m, n, sizeof *m, cmp_model);
+        for (int i = 0; i < n; i++) printf("%s\t%s\n", m[i].id, m[i].desc);
+        if (!n) fprintf(stderr, "lisa: no supported model in the Hugging Face cache (the default is %s)\n", DEFAULT_MODEL);
+        return 0;
+    }
+    argv[1] = argv[0];
+    if (!strcmp(cmd, "code")) return code_main(argc - 1, argv + 1);
+    if (!strcmp(cmd, "serve")) return serve_main(argc - 1, argv + 1);
+    if (!strcmp(cmd, "run")) return run_main(argc - 1, argv + 1);
+    fprintf(stderr, "lisa: unknown command %s\n\n%s", cmd, usage);
+    return 2;
+}

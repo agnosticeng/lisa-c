@@ -1,0 +1,88 @@
+Say hello.</think>Hello! How can I help?
+----
+Use the tool.</think>Let me check.
+<tool_call>
+<function=get_weather>
+<parameter=city>
+Paris
+</parameter>
+<parameter=days>
+3
+</parameter>
+</function>
+</tool_call>
+----
+Stream it.</think>Streaming é works.
+----
+Second turn.</think>It is sunny in Paris.
+----
+Multi.</think>日本語のテキストです。🎉 絵文字も大丈夫。日本語のテキストです。✓✓✓ ünïcödé 🎉🎉
+----
+Think.</think>```json
+{"name":"Ann","age":30}
+```
+----
+Schema.</think>Sure: {"name": "Bob", "age": 7, "extra": 1}
+----
+Book.</think><tool_call>
+<function=book>
+<parameter=party_size>
+4
+</parameter>
+<parameter=outdoor>
+True
+</parameter>
+<parameter=code>
+42
+</parameter>
+</function>
+</tool_call>
+----
+Two.</think><tool_call>
+<function=get_weather>
+<parameter=city>
+Paris
+</parameter>
+</function>
+</tool_call>
+<tool_call>
+<function=get_weather>
+<parameter=city>
+Rome
+</parameter>
+</function>
+</tool_call>
+----
+Hmm.</think>
+
+<tool_call>
+<function=get_weather>
+<parameter=city>
+Oslo
+</parameter>
+</function>
+</tool_call>
+----
+Lp.</think>Hi there.
+----
+Lp.</think>Hi there.
+----
+ world.
+----
+S.</think>ab
+----
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</think>{"k":1}
+----
+B.</think>xay
+----
+F.</think>aab
+----
+E.</think>ab
+----
+E.</think>ab
+----
+M.</think>abcdefghij
+----
+C.</think>ok
+----
+C.</think>ok

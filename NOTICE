@@ -1,0 +1,79 @@
+lisa
+
+The GGUF container, the quantized block layouts (Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL,
+IQ4_XS) and the qwen4exp computation graph follow ggml / llama.cpp
+(https://github.com/ggml-org/llama.cpp, MIT License, Copyright (c) 2023-2026 The ggml
+authors), revision 74e7f44650e264c311e777cd894e24f9847dc050 (src/models/qwen4exp.cpp,
+ggml/src/ggml-cpu/ops.cpp). The kernels of lisa-core (lisa-core/src/metal and lisa-core/src/models) are written for this project; the
+IQ4 code book values are those of ggml; the prompt matrix kernel follows the structure of
+ggml's Metal tensor matrix-matrix kernel (dequantized weight tile in threadgroup memory,
+activations read in place, grouped experts).
+
+Parts of the prompt path follow Splash (https://github.com/incoai/splash, Apache License 2.0),
+revision 9075511: the prompt attention tile (lisa-core/src/models/qwen4/qwen4.metal, attnq:
+64 fused query rows of one kv head, 32 positions a step, online softmax in lanes of 8
+positions; runtime/metal/kernels/common/sparse_attention_tile.h), the verify step's
+split attention (qwen4.metal, attlist, attns and attnr: a tile's block list with a bit
+per row, splits of at least 48 blocks over whole steps of 8, then a reduce over the
+splits; runtime/metal/kernels/shared/sparse_attention.metal, sparse_attention_tile.h,
+abi/PagedAttention.h), the int8 key/value cache format and its use in the tile
+(qwen4.metal, rope, kv_get and attn_tile: one fp32 scale, max / 127, per kv head and
+position; raw codes staged, scores times the keys' scales, bf16 probabilities times the
+values'; the grid's kv head first order; runtime/metal/kernels/common/kv_paging.h,
+attention_store.h, sparse_attention_tile.h, kernels/shared/sparse_attention.metal), and the int8 prompt
+projection (lisa-core/src/metal/linear.metal, q8pack and mmq8: the int8 fragment lane
+coordinates, the weight plane layout and the tile walk; runtime/metal/kernels/common/
+gguf_prefill_int8_tile.h, kernels/prefill/gguf_prefill_int8.metal), the split of the
+staged matrix tile into one matmul per simdgroup (kernels/common/gguf_staged_tile.h), the fused gate and up
+expert tile (kernels/shared/moe_gguf.metal), the prompt's gated delta rule scan staging 16 rows of inputs
+(kernels/prefill/gdn.metal, common/gdn_primitives.h: its scan loop, the prepare grid of a key head a row, its
+taps' rows chosen once a token, and the bf16 rows, q, k, v and
+outputs the passes hand on, the packed rows stored in bf16 by mmq8), and the QSA indexer of a prompt (qwen4.metal, ixscore8 and ixtop: tiles of 8 rows by
+32 blocks with bf16 queries and keys, one matmul for every head; a radix selection 11 bits a pass with a prefix sum
+threshold, the first pass's candidates kept, and each simdgroup's run of words by ballot;
+kernels/shared/block_indexer.metal).
+
+The decode projections follow Splash at the same revision: the GGUF image of a quantized weight and its repack
+(lisa-core/src/metal/linear.metal, repack; runtime/metal/abi/GgufRepack.h, kernels/shared/gguf_repack.metal), the column tile at 2 rows or
+fewer and the matrix tile above it, in fragments of 16 rows up to 64 for short prompts (mx; kernels/common/gguf_column_tile.h,
+gguf_matrix_tile.h, kernels/decode/linear_gguf_matrix.metal _m32 to _m64), its fused segments, one dispatch over the
+projections of one input (mxf; kernels/common/gguf_segments.h, gguf_matrix_fused), the hyper-connection up projection
+and mix a threadgroup row per 16 rows (mx MD 2; linear_gguf_matrix.metal, gguf_matrix_u_m16), the decode tiles taking a
+prompt of up to 64 rows (runtime/ops/KernelSelection.cpp, prefillDecodeTileRows), the matrix split
+law (lisa-core/src/core/ops.c, mx; runtime/ops/KernelSelection.cpp), and the fused gate and up expert pass on the
+staged tile (mxe; kernels/shared/moe_gguf.metal, kernels/common/gguf_staged_tile.h), with the prompt's 32-row expert
+passes (mxe32: one simdgroup per projection over all of K, the down pass's two simdgroups on 64 columns storing full
+tiles from their accumulators, partial tiles on the matmul that holds their live rows, bf16-like half outputs;
+kernels/common/moe_gguf_expert_tile.h, moe_expert_slab.h), and the shared expert run in those passes as shared slices (a
+ninth route per row weighted by the sigmoid of the shared gate, its tiles after the routed experts', its own segment in
+its own format, the combine over the routes in route order; kernels/shared/moe.metal moe_route_selection,
+moe_group_routes_phase and moe_combine_value, kernels/common/moe_expert_slab.h moe_gguf_segment).
+
+The DFlash2 draft (lisa-core/src/models/qwen4/dflash.metal and its driver in qwen4.c and lisa.c) follows Splash's
+DFlash draft at the same revision: which target rows it reads (the next layer's mixer input,
+runtime/model/Qwen4ExpTarget.cpp), the layer graph, the two-tap dynamic convolution and its weight layout, the context
+keys and values (runtime/model/DFlashDraft.cpp, kernels/decode/draft.metal), the candidate selector's edge
+(kernels/decode/sampling.metal, draft_select_edges) and the draft's token subsets (runtime/model/QwenHybridLayout.hpp),
+and the verify tree (lisa-core/src/models/qwen4/dflash.metal, dedge, dtree and dwalk; qwen4.c, q4_dverify and q4_dfinish): its
+best-first growth over the candidates and their edges, its preorder rows and its 16-row cap (docs/models.md,
+ops::DraftSelector::addVerifyRows, kernels/decode/sampling.metal draft_select_tree), and its recurrent states kept
+without a state per row, the kept path folded in at the start of the next verify from a pending tape, each tree row from
+the state before the block through its transformed query (lisa-core/src/models/qwen4/qwen4.metal, gdnt and gdnfold;
+qwen4.c, fold_now; gdn_decode_transform, gdn_decode_scan, pending_tape and gdn_fold_phase in kernels/decode/gdn.metal), its prompt-lookup chain (runtime/model/LookupProposals.cpp, model::LookupIndex), the
+indirect grids of the expert passes (lisa-core/src/metal/metal.m, gpu_indirect), the draft's af4g64 weights
+(runtime/model/DraftCheckpoint.cpp; lisa-core/src/models/qwen4/qwen4.c, bf16_af4), its sharded top 16
+(kernels/decode/sampling.metal, draft_select_top16_sharded; dflash.metal, dtop16 and dtop16r), the router's weights
+narrowed to BF16 (runtime/model/GgufPreparation.cpp, NarrowToBfloat16) and projected on 8x8 MMAs (kernels/shared/
+gguf_float.metal, gguf_float_bf16_f32; lisa-core/src/metal/linear.metal, routerm, also a short prompt's BF16 indexer key),
+the tree rows of a cycle capped by its request's tokens left, with nothing submitted past its end (runtime/model/
+Runtime.cpp; lisa-core/src/lisa.c, lisa_max_len), and the routing and grouping of a narrow step
+in two passes, the step's rows read in place (kernels/shared/moe.metal, moe_route_select and moe_group_routes_phase;
+qwen4.metal, topk and rgroup), BF16 weights in the decode tile's image (runtime/metal/kernels/common/quant_formats.h,
+FmtFloat16; lisa-core/src/metal/linear.metal, repack, ipay, idec, iload_f and igroup_f), and the serial compute
+encoder (runtime/metal/MetalBackend.mm; lisa-core/src/metal/metal.m, gpu_begin), the hyper-connection quarter norm
+with its injection dots (runtime/metal/kernels/shared/hyper_connection.metal, hyper_norm_quarter_row;
+lisa-core/src/metal/linear.metal, hcnormq), the sharded greedy pick (runtime/metal/kernels/decode/sampling.metal,
+decode_sample_argmax_sharded and _reduce; lisa-core/src/metal/linear.metal, pickg and pickr), and the up pass with the
+gate's SiLU (runtime/metal/kernels/common/gguf_tile.h, EpUpWithGate; lisa-core/src/metal/linear.metal, mx MD 5).
+
+The model weights are not part of this repository; see the checkpoint's own licence.

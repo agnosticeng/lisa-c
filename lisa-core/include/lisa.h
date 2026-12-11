@@ -1,0 +1,128 @@
+// lisa.h: the lisa-core engine as a library (build/liblisa.a): one model, sessions, prefill and decode.
+// Used by lisa-code, whose docs/lisa-core-interface.md explains each call; lisa-code's stub engine implements it too.
+#pragma once
+#include <stdint.h>
+
+typedef struct {
+    const char *model; // GGUF path or Hugging Face cache id "org/name:QUANT"; NULL: the engine default
+    int ctx;           // tokens per session, reserved at load; 0: 131072 (fewer if the RAM budget allows less)
+    int sessions;      // live sessions; 0: as many as fit
+    int kv;            // key/value cache bits: 16, 8 or 4; 0: the engine default (8)
+    int mtp;           // MTP drafts per verify, 1 to 3 (fewer when many sessions decode together); 0: auto; -1: no MTP
+    const char *draft; // a DFlash2 draft (a .safetensors path, its directory or a Hugging Face cache id, such as
+                       // incoai/Qwen4-35B-A3B-DFlash2) in place of MTP: a lone session decodes up to 8 tokens a step;
+                       // NULL: none
+} lisa_config;
+
+typedef struct {
+    float temperature; // 0: greedy (top_k, top_p, min_p ignored)
+    int top_k;         // 0: off
+    float top_p;       // 1: off
+    float min_p;       // 0: off
+    uint64_t seed;
+} lisa_sampler;
+
+// How the model wants its conversation written, so that the client needs no model-specific knowledge. Every string is
+// template text (tokenized with special = 1). lisa-core fills one per model from the model's chat template.
+enum { LISA_SYSTEM, LISA_USER, LISA_ASSISTANT, LISA_TOOL };
+enum { LISA_TOOLS_XML = 1 }; // tool-call syntax: <tool_call>\n<function=NAME>\n<parameter=KEY>\nVALUE\n</parameter>\n...
+                             // </function>\n</tool_call> (Qwen 4). Other syntaxes get a value when a model needs one.
+typedef struct {
+    const char *name;            // model name, for display
+    int ctx_max;                 // the model's longest context
+    const char *start;           // text at the start of every session ("" for none)
+    const char *open[4];         // opens a message of each role, e.g. "<|im_start|>user\n"
+    const char *close[4];        // closes it, e.g. "<|im_end|>\n"; for the assistant, what follows the turn-ending token
+    const char *think_open;      // after open[LISA_ASSISTANT] to start the reasoning; NULL: no reasoning
+    const char *think_close;     // ends the reasoning; added right after think_open when the effort is "off"
+    const char *const *efforts;  // reasoning efforts, NULL-terminated, the default first; NULL: none
+    const char *effort;          // printf format (%s: the effort) at the start of the first system message; NULL: none
+    const char *tools_intro;     // in the first system message, before the tool schemas
+    const char *tools_outro;     // after them
+    int tools_spaced;            // schemas written with ", " and ": " separators (Python json.dumps)
+    int tool_style;              // LISA_TOOLS_*
+    const char *tool_open;       // marks a tool call in the reply, e.g. "<tool_call>"
+    const char *tool_close;      // e.g. "</tool_call>"
+    lisa_sampler sampler;        // the model's recommended sampling
+} lisa_chat;
+
+const lisa_chat *lisa_info(void); // after lisa_load
+
+// The turn format as text, for programs that render and read turns themselves (after lisa_load).
+enum { LISA_MAXARGS = 16 };
+typedef struct {
+    char *name;                                   // function name
+    int n;                                        // arguments
+    char *key[LISA_MAXARGS], *val[LISA_MAXARGS];  // argument names and values (raw text)
+    int start, end;                               // byte range of the call's markup in the parsed text
+} lisa_call;
+const char *lisa_visible(const char *t); // the text after the reasoning; t when it holds no reasoning close
+// The complete tool calls of t, at most max, parsed in place: names, keys and values become NUL-terminated strings
+// inside t, and the text outside [start, end) of the calls is left as it was.
+int lisa_calls(char *t, lisa_call *calls, int max);
+const char *lisa_reply(int think_off); // the start of an assistant turn, reasoning opened (and closed with think_off)
+
+enum { LISA_STEP = 16 }; // most tokens one session gains in one lisa_decode (accepted drafts + 1)
+enum { LISA_PROMPT_ROWS = 2048 }; // rows of one prompt forward: lisa_append runs longer prompts in pieces of this size
+
+int lisa_load(const lisa_config *c); // map the model and allocate sessions; 0 on success. One model per process.
+const char *lisa_error(void);        // message for the last failure
+int lisa_ctx(void);                  // tokens per session
+
+int lisa_session(void);              // new empty session id, -1 if none is free
+int lisa_fork(int s);                // new session holding a copy of s (cache and recurrent state), -1 if none is free
+void lisa_free(int s);
+int lisa_len(int s);                 // tokens in session s
+
+// Session snapshots on disk: session s up to its length (its tokens, recurrent states and caches; about 64 MiB plus
+// 12 KiB a token), for lisa_restore in this or a later process with the same model and cache format. Restoring into a
+// session replaces its content; its sampler and flags stay. 0 on success, -1 otherwise (lisa_error says why).
+int lisa_save(int s, const char *path);
+int lisa_restore(int s, const char *path);
+int lisa_peek(const char *path, int *tok, int cap); // a snapshot's tokens (up to cap) and its length, -1 if not one
+
+// Text to tokens. special: match control tokens such as <|im_end|> (1, for template text) or treat them as plain
+// text (0, for file contents and command output). Returns the token count, which may exceed cap (nothing past cap
+// is written).
+int lisa_tokenize(const char *text, int len, int special, int *out, int cap);
+int lisa_piece(int tok, char *buf, int cap); // bytes of one token (UTF-8 may split across tokens); returns the length
+int lisa_eog(int tok);                       // 1 for tokens that end a turn: <|im_end|>, <|endoftext|>
+
+// Prefill: append tokens to session s and run them through the model. Picks no token: the next lisa_decode samples the
+// one after them from the kept logits, with its sampler. 0 on success, -1 if the context is full.
+int lisa_append(int s, const int *tok, int n);
+
+// One decode step for n sessions together: session sess[i] gains nout[i] tokens (1 to LISA_STEP; more than one when
+// speculative drafts are accepted), written to out[i * LISA_STEP ...] and appended to the session. A step never goes
+// past a turn-ending token. smp may be NULL (greedy); it applies, as lisa_sample, to sessions without a sampler of their
+// own. 0 on success, -1 if a session's context is full.
+int lisa_decode(int n, const int *sess, const lisa_sampler *smp, int *out, int *nout);
+
+// The token the next lisa_decode of s returns first (its pending pick, as a lisa_decode with smp NULL makes it), once the
+// GPU has made it: a stream can send it right after the prompt, before the step that drafts past it. -1 if s holds none.
+int lisa_next(int s);
+
+// Exact control of a session's tokens, for constrained or sampled decoding by the caller. An exact session decodes
+// without drafts, one token per lisa_decode, and keeps the logits its pending pick (the greedy next token) was taken
+// from: lisa_logits reads them, and lisa_pick replaces the pick before the next lisa_decode. Decode exact sessions in
+// their own lisa_decode calls of at most 8 sessions: a call that mixes in other sessions runs them without drafts.
+int lisa_vocab(void);           // logits per row
+void lisa_exact(int s, int on); // 1: session s is exact until lisa_free; 0: speculative again (the default)
+// The logits behind exact session s's pending pick, lisa_vocab floats, after a lisa_append or lisa_decode of s. Valid
+// until the next lisa_append, lisa_decode or lisa_fork; NULL when they are not available (not exact, or overwritten).
+const float *lisa_logits(int s);
+void lisa_pick(int s, int tok); // the next lisa_decode of s returns tok as its first token and runs it
+
+// Session s samples with smp (temperature > 0) inside lisa_decode, drafts and all: a draft is kept when it is the token
+// the sampler picks. The pick at each position is a function of its distribution, the seed and the position alone
+// (inverse CDF from a uniform hashed from both), so a seed reproduces the text whatever the batching and the draft depth. Temperature 0: greedy again.
+// Set it before the session's last append. Overrides lisa_decode's smp for this session.
+void lisa_sample(int s, const lisa_sampler *smp);
+
+// No turn end before session s holds len tokens (min_tokens, ignore_eos): where the model would end, its best other
+// token is taken instead. Drafts still run. Set it before the session's last append; 0 lifts it. A step of more than
+// 8 sessions without drafts keeps the logits of its last 8 only: the others may still end.
+void lisa_min_len(int s, int len);
+// Session s stops at len tokens (its client's max_tokens): no decode step verifies more rows than it may still keep,
+// nor runs ahead past it. Only speed depends on it: steps past len still run. 0 lifts it.
+void lisa_max_len(int s, int len);
