@@ -77,10 +77,10 @@ static void banner(Buf *o, int W) {
     bprintf(&r, ACCENT "✻" RESET " Welcome to " BOLD "%s" RESET, b_title);
     box_line(o, r.p, bw);
     box_line(o, GREY ITAL "  /help for help · ? for shortcuts · @ to mention a file", bw);
-    if (S.model) {
+    if (session_info.model) {
         char ctx[96];
-        snprintf(ctx, sizeof ctx, "%dk tokens", S.ctx / 1000);
-        const char *kv[][2] = {{"model", S.model}, {"context", ctx}, {"cwd", S.cwd}, {"workspace", S.where}};
+        snprintf(ctx, sizeof ctx, "%dk tokens", session_info.ctx / 1000);
+        const char *kv[][2] = {{"model", session_info.model}, {"context", ctx}, {"cwd", session_info.cwd}, {"workspace", session_info.where}};
         for (int i = 0; i < 4; i++) {
             if (!kv[i][1]) continue;
             r.n = 0;
@@ -114,7 +114,7 @@ void ui_help(void) {
     Buf o = {0};
     block();
     bputs(&o, BOLD "  Commands" RESET "\n");
-    for (const char *const *c = S.commands; c && *c; c++) {
+    for (const char *const *c = session_info.commands; c && *c; c++) {
         const char *tab = strchr(*c, '\t');
         int nl = tab ? (int)(tab - *c) : (int)strlen(*c);
         bprintf(&o, "    " ACCENT "%-10.*s" RESET GREY "%s" RESET "\n", nl, *c, tab ? tab + 1 : "");

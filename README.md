@@ -3,7 +3,7 @@
 Local inference on Apple Silicon, in plain C and Metal, with the tools built on it. One command:
 
 ```sh
-make                 # builds build/lisa (and the engine library)
+make                 # builds build/lisa
 lisa                 # on a terminal: choose the command and the model
 lisa code
 lisa serve --port 8080

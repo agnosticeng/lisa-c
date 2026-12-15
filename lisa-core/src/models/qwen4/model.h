@@ -7,124 +7,158 @@ enum { D = 2048, NL = 40, NV = 248320, TM = Q4_ROWS }; // width, trunk blocks, v
 // MTP drafts pick among the first NVD tokens only: half the head's weights. The byte-level BPE ids are in merge order, so
 // these are the common ones (99.97% of English and code tokens, all common CJK); the target verifies every draft anyway.
 enum { NVD = 131072 };
-enum { QD = Q4_VROWS, QS = Q4_SROWS };
-#define DSTEP(T) ((T) <= QD || q4_tree) // a decode step (layer_sp): up to QD rows, or a cycle's verify trees (up to QS)
-// A block's weights
-typedef struct {
-    Ten *an, *adi, *au, *fn, *fdi, *fu, *qkvz, *ba, *cw, *dt, *ssa, *sn, *so, *q, *k, *v, *o, *qn, *kn;
-    Ten *gi, *gsi, *ge, *ue, *de, *gs, *us, *ds, *ixq, *ixk, *ixqn, *ixkn;
-    int rec, idx; // recurrent block, index among its kind
-    uint64_t spck; // Splash's expert chunk table (sp_moe)
-    uint64_t gib; // the router and the shared gate as BF16 rows, when exact (0 if not)
-} Layer;
+enum { QD = Q4_VROWS, QS = Q4_SROWS, MAXL = 8 }; // a decode forward's rows, a cycle's verify step's; the kernels' lanes
+#define DSTEP(T) ((T) <= QD || q4_tree) // a decode step: up to QD rows, or a cycle's verify trees (up to QS)
 // DFlash2 draft (q4_load with a draft): DL layers on a block of DB rows (the anchor and DB - 1 mask rows) that read the
 // target's hidden rows of DL layers (dtl: the mixer input of the layer after each), kept per session for the last
 // DRING positions as each layer's keys and values (the ring).
-enum { DL = 5, DB = 8, DRING = 2048, DCAP = DL * D };
-typedef struct { Ten *ak, *q, *k, *v, *o, *mk, *g, *u, *d, *ab, *mb, *qn, *kn; uint64_t in, pn; } DLayer; // in, pn: F32 norms
-extern struct Buffers {
-    uint64_t psnap, vout, cat, catb, mres, u, xs, res, xn, qkvz, goh, pe, pkey, pval, pg, pn, lg, hc, ixr, ixq, score, qh, hrow[2], hids, gdp, smp, pkv, pki, prow;
-    uint64_t dhh, dxh, dh, dn, ddy, dc, dq, dk, dat, dpo, dr, dmi, dnh, dch, dath, dmih, dqkv, dsel, dci, dcv, dlse, dtop, dprob, dcap, dedg, tpar, tmv, tid, ttr, tres, dinv, tcal, tlk, tlab, tforce, mid; // the draft's (q4_draft, q4_commit, q4_dverify, q4_dfinish)
-    uint64_t tok, gst, gtape, ph, kpd, kpt, kit, kmi, hm, dK, dV, kmp; // gst: the GDN cells, gtape: their tape (gdn_*); kpd..kmi, kmp: the KV pages' (kv_*)
-    uint64_t rcos, rsin, krpos, ropf, qsq, qsk, qsb, kmask, krm, klist, kcnt, apw, aps, kpath, krec, capp; // Splash's attention and indexer scratch (kv_*)
-    uint64_t gcw, gssa, gdtb, gmask; // Splash's GDN mixer weights in its row order (gdn_weights), fold masks
-    // Splash's decode step (sp_*): normalized streams, mix weights, low rank, mixed rows, block output, zeros (bf16 but hw);
-    // routing scores, routes, their weights; expert tiles, tile count, grouped routes, route rows, expert slots, slot table,
-    // expert scales, lane rows; expert intermediate and output rows (bf16)
-    uint64_t nrm, hw, hpart, hcnt, low, mixb, brb, zb, sco, msel, rwt, tdesc, tcnt, grt, rrow, eslot, slots, escale, lrows, vlrows, inter, eout;
-    uint64_t cap; // a state captured inside a prompt forward (q4_cap): a GDN cell, the PLE history, then the draft ring
-} G;
-enum { TCAL = 160 }; // dtree's estimates (q4_dverify's cal), two slots
-enum { DW_KEPT = 0, DW_TOK = 1, DW_ROW = 20, DW_MOVES = 21, DW_LEN = 22, DW_PATH = 23 }; // dwalk's outcome
+enum { DL = 5, DB = 8, DRING = 2048, DCAP = DL * D, DR = MAXL * DB }; // DR: most rows of a draft step
+
+// The weights, by name in the files. X(field, name): a block's ("blk.<l>."), the model's, a draft layer's
+// ("df.layers.<l>.", with its shape and the type lisa reads it as: 40 af4g64, 0 F32, 30 as stored) and the draft's.
+#define BLOCK_WEIGHTS(X) \
+    X(an, "hc_attn_norm") X(adi, "hc_attn_down_inject") X(au, "hc_attn_up") X(fn, "hc_ffn_norm") X(fdi, "hc_ffn_down_inject") X(fu, "hc_ffn_up") \
+    X(gi, "ffn_gate_inp") X(gsi, "ffn_gate_inp_shexp") X(ge, "ffn_gate_exps") X(ue, "ffn_up_exps") X(de, "ffn_down_exps") \
+    X(gs, "ffn_gate_shexp") X(us, "ffn_up_shexp") X(ds, "ffn_down_shexp")
+#define GDN_WEIGHTS(X) X(qkvz, "attn_qkv_gate") X(ba, "ssm_beta_alpha") X(cw, "ssm_conv1d") X(sn, "ssm_norm") X(so, "ssm_out")
+#define ATT_WEIGHTS(X) X(q, "attn_q") X(k, "attn_k") X(v, "attn_v") X(o, "attn_output") X(qn, "attn_q_norm") X(kn, "attn_k_norm") \
+    X(ixq, "indexer.q_proj") X(ixk, "indexer.k_proj") X(ixqn, "indexer.q_norm") X(ixkn, "indexer.k_norm")
+#define MODEL_WEIGHTS(X) \
+    X(temb, "token_embd") X(tout, "output") X(hn, "output_hc_norm") X(hd, "output_hc_down") X(hu, "output_hc_up") X(ptab, "per_layer_token_embd") \
+    X(pk, "blk.1.ple_key") X(pv, "blk.1.ple_value") X(pnk, "blk.1.ple_norm_key") X(pnq, "blk.1.ple_norm_query") X(pnc, "blk.1.ple_norm_conv") X(pcw, "blk.1.ple_conv1d") \
+    X(meh, "blk.40.nextn.eh_proj") X(menorm, "blk.40.nextn.enorm") X(mhnorm, "blk.40.nextn.hnorm") \
+    X(mhn, "blk.40.nextn.hc_head_norm") X(mhd, "blk.40.nextn.hc_head_down") X(mhu, "blk.40.nextn.hc_head_up")
+enum { FFN = 0 }; // in a shape: the draft's intermediate size
+#define DRAFT_LAYER_WEIGHTS(X) \
+    X(ak, "attention_conv.kernel_projection.weight", D, 512, 40) X(ab, "attention_conv.base_kernel", D, 2, 30) \
+    X(mk, "mlp_conv.kernel_projection.weight", D, 512, 40) X(mb, "mlp_conv.base_kernel", D, 2, 30) \
+    X(q, "self_attn.q_proj.weight", D, D, 40) X(k, "self_attn.k_proj.weight", D, 256, 40) X(v, "self_attn.v_proj.weight", D, 256, 40) \
+    X(o, "self_attn.o_proj.weight", D, D, 40) X(qn, "self_attn.q_norm.weight", 128, 1, 30) X(kn, "self_attn.k_norm.weight", 128, 1, 30) \
+    X(g, "mlp.gate_proj.weight", D, FFN, 40) X(u, "mlp.up_proj.weight", D, FFN, 40) X(d, "mlp.down_proj.weight", FFN, D, 40) \
+    X(in, "input_layernorm.weight", D, 1, 0) X(pn, "post_attention_layernorm.weight", D, 1, 0)
+#define DRAFT_WEIGHTS(X) \
+    X(fc, "fc.weight", DCAP, D, 40) X(hidden_norm, "hidden_norm.weight", D, 1, 0) X(norm, "norm.weight", D, 1, 0) \
+    X(sel, "candidate_selector.hidden_projection.weight", D, 256, 40) \
+    X(pred, "candidate_selector.predecessor_codebook", 256, NV, 30) X(succ, "candidate_selector.successor_codebook", 256, NV, 30)
+#define FIELD(f, ...) Ten *f;
+typedef struct {
+    BLOCK_WEIGHTS(FIELD) GDN_WEIGHTS(FIELD) ATT_WEIGHTS(FIELD)
+    Ten *dt, *ssa;  // a recurrent block's "ssm_dt.bias" and "ssm_a"
+    int rec, idx;   // recurrent block, index among its kind
+    uint64_t chunk; // Splash's expert chunk table (moe)
+    uint64_t gib;   // the router and the shared gate as BF16 rows, when exact (0 if not)
+} Layer;
+typedef struct { DRAFT_LAYER_WEIGHTS(FIELD) } DLayer;
+extern Layer Ls[NL + 1];
+extern DLayer Dl[DL];
+extern struct Weights { MODEL_WEIGHTS(FIELD) } W;
+extern struct DraftWeights { DRAFT_WEIGHTS(FIELD) } Dw;
+extern int dtl[DL], dffn;        // the draft's target layers, its intermediate size (0: no draft)
+extern float eps, rbase, deps, dbase; // the norms' epsilon and the RoPE's base, the model's and the draft's
+extern int nrec, natt;           // recurrent layers, attention layers (the MTP block's the last)
 
 // a recurrent layer's bytes: convolution rows, state, tape (gdn_tape_layer_bytes); most sessions
 enum { GC_LAYER = 3 * 8192 * 2, GR_LAYER = 32 * 16384 * 4, GT_LAYER = 461824, GSES = 64 };
-enum { TTR_L = 256, TRES_L = 32, TLAB_L = 128 }; // a lane's tree, outcome and labels, in words
-enum { PROWB = 16 * 72, PRING = 4 * TM + 64 * QD }; // a row's 16 table rows (IQ4_NL, 128 values); the ring's rows
-
+enum { PH_BYTES = 9 * 8192 * 4, RING_BYTES = DL * 2 * DRING * 128 * 2 }; // a session's PLE history; its draft ring's keys or values
+enum { TTR_L = 256, TRES_L = 32, TLAB_L = 128, TCAL = 160 }; // a lane's tree, outcome, labels and estimates (two slots), in words
+enum { DW_KEPT = 0, DW_TOK = 1, DW_ROW = 20, DW_MOVES = 21, DW_LEN = 22, DW_PATH = 23 }; // dwalk's outcome
+enum { PROWB = 16 * 72, PRING = 4 * TM + 64 * QD }; // a row's 16 PLE table rows (IQ4_NL, 128 values); the ring's rows
 // tokens a page; a page's bytes a layer, its index slice's; a layer's pending keys; workspace stride and slots
-enum { KPT = 32, KPL = 33280, KPI = 2048, KPEND = 3 * 128 * 2, KSTRIDE = 8 * (512 + 1), KW = 1024 };
-// The lanes of the last decode forward of the trunk (0) and of the MTP block (1), for their commits
-extern struct KvCommit { int n, cap, s[8], f[8]; uint32_t anc[8], keep[8]; uint64_t rows; } kcv[2];
-enum { DR = 8 * DB }; // most rows of a draft step: 8 lanes
+enum { KPT = 32, KPL = 33280, KPI = 2048, KPEND = 3 * 128 * 2, KSTRIDE = 8 * (512 + 1), KW = 1024, KLISTS = TM / 8 + 16, KRECS = TM / 4 + 2 };
 
-// load.c
-extern Layer Ls[NL + 1];
-extern Ten *meh, *menorm, *mhnorm, *mhn, *mhd, *mhu;
-extern Ten *temb, *tout, *hn, *hd, *hu, *pk, *pv, *pnk, *pnq, *pnc, *pcw, *ptab;
-extern float eps, rbase;
-extern int nrec;
-extern int q4_dchild;
-extern uint64_t capb;
-extern DLayer Dl[DL];
-extern Ten *dfc, *dhnw, *dfnw, *dinw[DL], *dpnw[DL], *dsp, *dpc, *dsc;
-extern uint64_t dhn, dfn;
-extern int dtl[DL], dslot;
-extern float deps, dbase;
-extern uint64_t lay[12];
-extern int dgath;
+// The buffers. X(name, bytes, unit): bytes a unit, a unit what the load counts (load.c): ONE; GDN, ATT a recurrent or
+// attention layer; DFT when there is a draft (DFN times its intermediate size); SLOT a capture slot, SLOTB its state's
+// bytes, SLOTA its attention layers; LROW a logits row; MASK a block mask's word, SCORE a score; PAGE a page of a session's context, CTX a
+// token of it and 32 more; POOL the key/value pool's bytes. Half floats where the name says bf16.
+enum { ONE, GDN, ATT, DFT, DFN, SLOT, SLOTB, SLOTA, LROW, MASK, SCORE, PAGE, CTX, POOL, UNITS };
+#define BUFFERS(X) \
+    /* the forward: residual streams of the trunk and of the MTP block, embedding streams, a block's mixed input, packed projections, mixer output, block output (bf16), zeros */ \
+    X(res, TM * 4 * D * 4, ONE) X(mres, TM * 4 * D * 4, ONE) X(xn, TM * 4 * D * 4, ONE) X(mixb, TM * D * 2, ONE) X(qkvz, TM * 12544 * 2, ONE) X(goh, TM * 4096 * 2, ONE) X(brb, TM * D * 2, ONE) X(zb, TM * D * 2, ONE) \
+    /* the hyper mix: normalized streams (bf16), injection weights, the split norm's partials and counters, low rank (bf16) */ \
+    X(nrm, TM * 4 * D * 2, ONE) X(hw, TM * 4 * 4, ONE) X(hpart, 64 * 16 * 4, ONE) X(hcnt, 64 * 4, ONE) X(low, TM * 256 * 2, ONE) \
+    /* the experts: scores, routes, their weights; expert tiles, tile count, grouped routes, route rows; expert slots, slot table, scales, lane rows, a verify's; gathered rows, intermediate and output rows (bf16) */ \
+    X(sco, TM * 256 * 4, ONE) X(msel, TM * 9 * 4, ONE) X(rwt, TM * 9 * 4, ONE) X(tdesc, 3 * (TM * 9 + 256) * 4, ONE) X(tcnt, (23 + 600 * 33) * 4, ONE) X(grt, (TM * 9 + 16) * 4, ONE) X(rrow, TM * 9 * 4, ONE) \
+    X(eslot, 256 * 4, ONE) X(slots, 256 * 4, ONE) X(escale, 3 * 256 * 4, ONE) X(lrows, 2 * (TM + 1) * 4, ONE) X(vlrows, 2 * MAXL * 4, ONE) \
+    X(xs, (TM * 9 + 32) * D * 4, ONE) X(inter, (TM * 9 + 32) * 512 * 2, ONE) X(eout, (TM * 9 + 32) * D * 2, ONE) \
+    /* the PLE: gathered table rows (a ring), in bf16, keys, values, gated values, convolution inputs (bf16), per-row histories of a verify, hash constants */ \
+    X(prow, PRING * PROWB, ONE) X(pe, TM * D * 2, ONE) X(pkey, TM * 4 * D * 2, ONE) X(pval, TM * D * 2, ONE) X(pg, TM * 4 * D * 4, ONE) X(pn, TM * 4 * D * 2, ONE) X(psnap, QS * PH_BYTES, ONE) X(hc, 35 * 8, ONE) \
+    /* Splash's GDN mixer weights in its row order (gdn_load), fold masks, a prompt's runs */ \
+    X(gcw, 8192 * 4 * 2, GDN) X(gssa, 32 * 4, GDN) X(gdtb, 32 * 2, GDN) X(gmask, 64 * 4, ONE) X(gdp, TM * (2048 * 2 + 4096 + 64) * 4, ONE) \
+    /* attention and its indexer (kv_*): RoPE tables, positions, frequencies; indexer queries and keys, normed queries, pending-block keys (bf16: prompts', a decode step's), pooled blocks, scores, masks, lists; workspace, partials */ \
+    X(rcos, TM * 32 * 4, ONE) X(rsin, TM * 32 * 4, ONE) X(krpos, 64 * TM * 12, ONE) X(ropf, 32 * 4, ONE) X(qh, (TM + 8) * 16 * 256 * 2, ONE) \
+    X(ixr, TM * 128 * 4, ONE) X(ixq, TM * 512 * 4, ONE) X(qsq, TM * 512 * 2, ONE) X(qsp, TM * 256, ONE) X(qsk, QS * 256, ATT) X(qsb, QS * 256, ATT) \
+    X(score, 4, SCORE) X(kmask, TM * 4, MASK) X(krm, QS * 4, ONE) X(klist, KLISTS * KSTRIDE * 4, ONE) X(kcnt, KLISTS * 4, ONE) X(apw, KW * 128 * 256 * 4, ONE) X(aps, KW * 128 * 2 * 4, ONE) \
+    X(kpath, 64 * 2 * 32, ONE) X(krec, 64 * KRECS * 16, ATT) X(pool, 1, POOL) \
+    /* the heads: logits, picks, each session's sampler, the greedy pick's partials; MTP: paired inputs, in bf16, residual rows of two steps, copied rows' ids */ \
+    X(lg, NV * 4, LROW) X(vout, QS * 4, ONE) X(smp, GSES * 8 * 4, ONE) X(pkv, QS * 16 * 4, ONE) X(pki, QS * 16 * 4, ONE) X(cat, TM * 4 * 2 * D * 4, ONE) X(catb, 64 * 2 * D * 2, ONE) X(hrow, 2 * QD * 4 * D * 4, ONE) X(hids, 16 * 64 * 4, ONE) \
+    /* states captured inside a prompt forward (q4_cap): a GDN cell, the PLE history, the draft ring; their pending keys */ \
+    X(cap, 1, SLOTB) X(capp, KPEND, SLOTA) \
+    /* the draft's context: captured hidden rows, in bf16, projected, normed, in bf16, keys and values; kept rows' ids */ \
+    X(dcap, TM * DCAP * 4, DFT) X(dxh, 64 * DCAP * 2, DFT) X(dcx, QS * D * 4, DFT) X(dcn, QS * D * 4, DFT) X(dhh, 64 * D * 2, DFT) X(dckv, DL * QS * 512 * 2, DFT) X(mid, QS * 4, DFT) \
+    /* its block: rows, normed, in bf16, dynamic weights, convolved, in bf16, packed q|k|v, queries, keys, attention, in bf16, projected, residual, gate, gated (bf16) */ \
+    X(dh, DR * D * 4, DFT) X(dn, DR * D * 4, DFT) X(dnh, DR * D * 2, DFT) X(ddy, DR * 512 * 4, DFT) X(dc, DR * D * 4, DFT) X(dch, DR * D * 2, DFT) X(dqkv, DR * 2560 * 2, DFT) X(dq, DR * D * 4, DFT) X(dk, DR * 256 * 4, DFT) \
+    X(dat, DR * D * 4, DFT) X(dath, DR * D * 2, DFT) X(dpo, DR * D * 4, DFT) X(dr, DR * D * 4, DFT) X(dmi, DR * 2, DFN) X(dmih, DR * 2, DFN) X(dinv, 64 * 4, DFT) \
+    /* its proposals: selector rows, candidates, their logits, the rows' log-sum-exp, shards, probabilities, edges */ \
+    X(dsel, DR * 256 * 4, DFT) X(dci, DR * 16 * 4, DFT) X(dcv, DR * 16 * 4, DFT) X(dlse, DR * 4, DFT) X(dtop, DR * 32 * 34 * 4, DFT) X(dedg, MAXL * 7 * 256 * 4, DFT) \
+    /* the trees: parameters, trees and their rows' children, outcomes and kept paths, moves, kept ids, estimates, lookups, labels, forced picks */ \
+    X(tpar, 2 * MAXL * 4 * 4, DFT) X(ttr, (MAXL * TTR_L + QS * 40) * 4, DFT) X(tres, (MAXL * TRES_L + MAXL) * 4, DFT) X(tmv, MAXL * 32 * 4, DFT) X(tid, MAXL * 16 * 4, DFT) X(tcal, MAXL * TCAL * 4, DFT) X(tlk, MAXL * 4, DFT) X(tlab, MAXL * TLAB_L * 4, DFT) X(tforce, 4, CTX)
+// A session's, sess_stride bytes after the session before's: tokens; GDN cells and tape (gdn_*); PLE history; pending
+// indexer keys (two copies), page and index tables, the MTP block's (kv_*); the MTP residual row of the pending draft;
+// the draft ring's keys and values.
+#define SESSION_BUFFERS(X) \
+    X(tok, 4, CTX) X(gst, 2 * (GC_LAYER + GR_LAYER), GDN) X(gtape, 2 * GT_LAYER, GDN) X(ph, PH_BYTES, ONE) X(kpd, 2 * KPEND, ATT) \
+    X(kpt, 8, PAGE) X(kit, 8, PAGE) X(kmi, 8, PAGE) X(kmp, 8, PAGE) X(hm, 4 * D * 4, ONE) X(dK, RING_BYTES, DFT) X(dV, RING_BYTES, DFT)
+#define ADDRESS(f, ...) uint64_t f;
+extern struct Buffers { BUFFERS(ADDRESS) SESSION_BUFFERS(ADDRESS) } G;
+extern uint64_t gcell, capb; // a GDN cell's bytes, a capture slot's
+static inline uint64_t at_session(uint64_t buffer, int s) { return buffer + (uint64_t)s * sess_stride; }
 
-// gdn.c
-extern uint64_t gcell;
-extern uint8_t gph[GSES], gtp[GSES], gtree[GSES];
-extern uint32_t gpend[GSES];
-extern int glf[GSES];
-extern int nlane, lane_s[8], lane_f[8], lane_n[8];
-extern int vn, vls[8], vlf[8], vlr[8], vla[8];
-extern uint64_t vrows_;
-extern int vmax, vT;
-extern int vcap;
-extern uint8_t glane[GSES];
-uint32_t pend_of(int s);
-uint64_t gcell_at(int s, int which);
-extern uint8_t kpar[GSES][2];
+// gdn.c. The lanes of a forward: runs of one session's rows (lanes_of)
+typedef struct { int s, first, n; } Lane; // session, first row, rows
+extern Lane lane[MAXL]; extern int nlane;
+void lanes_of(int T);
+extern struct Gdn { uint8_t cell, tape, tree, lane, par[2]; uint32_t pend; int first; } gdn[GSES];
+uint64_t gdn_cell(int s, int other);
+uint32_t gdn_pend(int s);
 void gdn_fold(int s);
 void gdn_fold_now(int s);
-void gdn_lanes(int T, int fold);
-void gdn_decode(int idx, uint64_t norm);
-void gdn_prefill(int s, int idx, uint64_t norm, int f, int T, int at, uint64_t cap);
+void gdn_start(void);
+void gdn_end(void);
+void gdn_load(const Layer *L);
+void recurrent(Layer *L, int T);
+
+// dflash.c. A cycle's lanes where a verify runs (n, 0 outside one), each a session's tree: its rows of the forward and
+// its anchor's position; the forward's rows T; cap: the most rows a lane has when the GPU lays them (0: the host did);
+// rows: their row table
+extern struct Verify { int n, T, cap; Lane lane[MAXL]; int anchor[MAXL]; uint64_t rows; } ver;
 
 // ple.c
 extern int ple_after;
 void ple(int T);
 
-// blocks.c
-extern int spb;
-void sp(const char *fn, const uint64_t *b, int nb, const void *p, int plen, int gx, int gy, int th);
-void sp_flush(uint64_t res, int T);
-void sp_mix(uint64_t res, Ten *nw, Ten *down, Ten *up, int T, int head);
-void sp_float2(int n, const uint64_t *w, int wf32, const int *N, const uint64_t *y, int T, int of32);
-void sp_float(uint64_t w, int wf32, int K, int N, int T, uint64_t y, int of32);
-void sp_moe(Layer *L, int T);
+// qwen4.c
+extern int q4_verifying; // q4_verify's forward runs
 
-// kv.c
-extern uint32_t kvE, kvN, kvR, kvTpp, kvMW, kvSS, kvSR;
-extern uint64_t kvX, kvXa[257];
-extern uint8_t *kvXh[257];
-extern uint32_t kvNX, kvCapP;
-extern int (*kv_reclaim)(void);
-extern uint64_t *kvKey;
-extern uint16_t *kvRef;
-extern uint32_t *kvFree, kvNF, *kvPg[GSES];
-extern int kvNp[GSES];
-uint64_t kv_pend(int s, int r, int par);
-int kv_grp(int r);
-uint8_t *kv_ext(uint32_t g);
-uint32_t kh_find(uint64_t k);
-void kh_ins(uint64_t k, uint32_t g);
-void kh_build(void);
-uint64_t kv_key(uint64_t parent, const int *tok);
-void kv_slices(uint32_t g, int r, size_t *off, size_t *len);
-void kv_dup(uint32_t d, uint32_t g);
-uint32_t kv_take(void);
-void kv_unref(uint32_t g);
-void kv_put(int s, int i, uint32_t g);
-void kv_need(int s, int first, int end);
-void kv_drop(int s);
-int kv_pqsa(Layer *L, int r, int T);
-void kv_patt(Layer *L, int r, int T, int sparse);
-int kv_dqsa(Layer *L, int r, int T);
-void kv_datt(Layer *L, int r, int T, int sparse);
-void kv_commit(int g, uint64_t paths);
+// blocks.c
+void mix(uint64_t res, const Ten *norm, const Ten *down, const Ten *up, int T, int head);
+void mix_flush(uint64_t res, int T);
+void float_proj(int n, const uint64_t *w, int f32, const int *N, const uint64_t *y, int T, int to_f32);
+void layer(int l, int T);
+
+// kv.c. A forward's lanes in the trunk (0) and the MTP block (1), kept for the commit of their paths: the rows a lane
+// holds at most, its first position, its last kept row
+extern struct KvCommit { int n, cap; Lane lane[MAXL]; uint32_t anchor[MAXL], bound[MAXL], keep[MAXL]; uint64_t rows; } kcv[2];
+void kv_plan(int ctx, int nsess, size_t *unit); // the units its buffers count (PAGE, MASK, SCORE, POOL)
+void kv_init(int nsess, size_t pool);
 void kv_start(int g, int T);
-void kv_end(int g, int T);
+void attention(Layer *L, int T);
+void kv_end(int g);
+void kv_commit(int g, uint64_t paths);
+uint64_t kv_pend(int s, int r, int other);
+int kv_pages_io(int s, int n, FILE *f, int write, int ref);
+void kv_copy(int d, int s, int n);
+void kv_drop(int s);
+
+// snapshot.c
+void copy(uint64_t from, uint64_t to, size_t bytes); // a dispatch, 16 bytes at least
+int part_io(void *p, size_t n, FILE *f, int write); // n bytes at p written to f or read from it; -1 when short

@@ -1,138 +1,154 @@
 // lisa-core: the recurrent layers (GDN) and the forward's lanes.
 #include "model.h"
 
-// Splash's GDN state (ops::GDN, kernels/abi/GDN.h). A session holds two state cells, each every recurrent layer's
-// convolution rows (bf16, 3 x 8192 a layer) and then every layer's recurrent state (F32, 32 x 128 x 128 a layer): a
-// forward reads its current cell (gph) and writes the other. A decode step leaves its rows on the session's tape (two
-// slots, gtp the last step's) and folds the path the last step kept (gpend, a row mask, 0 none) into its state first;
-// a prompt forward, a snapshot or a copy wants the whole state, which gdn_fold makes (verify_gdn_fold_exact).
-uint64_t gcell; // a cell's bytes
-uint8_t gph[GSES], gtp[GSES], gtree[GSES]; uint32_t gpend[GSES]; int glf[GSES];
-int nlane, lane_s[8], lane_f[8], lane_n[8]; // the decode forward's lanes: session, first row, rows
-// A DFlash2 cycle's lanes (q4_dlane): each a session's verify tree, its first row of the forward, its rows and its
-// anchor's position; dtree fills their rows of the row table and their tree rows. glane: the lane of a session's last
-// tree, whose outcome its walk left (G.tres, G.tid by lane)
-int vn, vls[8], vlf[8], vlr[8], vla[8]; uint64_t vrows_; int vmax, vT;
-// vcap: the lanes' rows are the device's to lay (q4_dlay), at most vcap each; 0: the host's
-int vcap;
-uint8_t glane[GSES];
-// A session's pending path; a verify tree's is the path its walk kept (dwalk's, read once its submission completed).
-uint32_t pend_of(int s) {
-    if (gtree[s]) {
-        const int *o = (const int *)host(G.tres) + glane[s] * TRES_L, *id = (const int *)host(G.tid) + glane[s] * 16;
-        uint32_t m = 0;
-        for (int d = 0; d < o[DW_KEPT]; d++) m |= 1u << id[d];
-        gpend[s] = m; gtree[s] = 0;
+// Splash's GDN state (ops::GDN, kernels/abi/GDN.h). A session holds two cells, each every recurrent layer's convolution
+// rows (bf16, 3 x 8192 a layer) and then every layer's recurrent state (F32, 32 x 128 x 128 a layer): a forward reads
+// its current cell and writes the other. A decode step leaves its rows on the session's tape (two slots, the last step's
+// current) and folds the path the last step kept (pend, a row mask, 0 none) into its state first; a prompt forward, a
+// snapshot or a copy wants the whole state, which gdn_fold makes (verify_gdn_fold_exact). first: the session's first row
+// in the last forward. tree: the last step was a verify tree's, whose walk left the kept path at its lane's place.
+// par: which copy of its pending indexer keys is current, the trunk's layers' and the MTP block's (kv.c).
+struct Gdn gdn[GSES];
+static struct Gdn kept[GSES];
+void q4_hold(void) { memcpy(kept, gdn, sizeof gdn); }
+void q4_unhold(void) { memcpy(gdn, kept, sizeof gdn); }
+uint64_t gdn_cell(int s, int other) { return at_session(G.gst, s) + (gdn[s].cell ^ other) * gcell; }
+static uint64_t tape(int s, int other) { return (uint64_t)s * sess_stride + (uint64_t)(gdn[s].tape ^ other) * nrec * GT_LAYER; } // from G.gtape
+
+uint32_t gdn_pend(int s) { // a session's pending path (a tree's: its walk's submission has completed)
+    struct Gdn *g = &gdn[s];
+    if (g->tree) {
+        const int *o = q4_dcycle_out(g->lane), *row = q4_dcycle_rows(g->lane);
+        g->pend = 0; g->tree = 0;
+        for (int d = 0; d < o[DW_KEPT]; d++) g->pend |= 1u << row[d];
     }
-    return gpend[s];
+    return g->pend;
 }
-uint64_t gcell_at(int s, int which) { return G.gst + (uint64_t)s * sess_stride + (uint64_t)which * gcell; }
-static uint64_t gtape_at(int s, int slot) { return (uint64_t)s * sess_stride + (uint64_t)slot * nrec * GT_LAYER; } // from G.gtape
-static struct { uint8_t ph[GSES], tp[GSES], tree[GSES], kp[GSES][2]; uint32_t pend[GSES]; int lf[GSES]; } ghold;
-uint8_t kpar[GSES][2]; // which copy of a session's pending indexer keys is current: the trunk's layers', the MTP block's (kv_*)
-void q4_hold(void) { memcpy(ghold.kp, kpar, sizeof kpar); memcpy(ghold.ph, gph, GSES); memcpy(ghold.tp, gtp, GSES); memcpy(ghold.tree, gtree, GSES); memcpy(ghold.pend, gpend, sizeof gpend); memcpy(ghold.lf, glf, sizeof glf); }
-void q4_unhold(void) { memcpy(kpar, ghold.kp, sizeof kpar); memcpy(gph, ghold.ph, GSES); memcpy(gtp, ghold.tp, GSES); memcpy(gtree, ghold.tree, GSES); memcpy(gpend, ghold.pend, sizeof gpend); memcpy(glf, ghold.lf, sizeof glf); }
 // The whole state of session s in its current cell: its pending path folded into the cell the last step wrote, into
 // the other cell (Splash's GDN::addFold, exact).
-typedef struct { uint64_t conv_layer_bytes, recurrent_layer_bytes, convolution_state_bytes, codes_layer_bytes, step_tape; uint32_t rows, padding; } GdnFoldParams;
 void gdn_fold(int s) {
-    const uint32_t m = pend_of(s);
-    if (!m) return;
     static int slot;
-    const uint64_t mk = G.gmask + (uint64_t)(slot++ & 63) * 4;
-    *(uint32_t *)host(mk) = m;
-    const GdnFoldParams p = {GC_LAYER, GR_LAYER, (uint64_t)nrec * GC_LAYER, GR_LAYER, gtape_at(s, gtp[s]), (uint32_t)__builtin_popcount(m), 0};
-    const uint64_t b[4] = {gcell_at(s, gph[s]), gcell_at(s, gph[s] ^ 1), G.gtape, mk};
-    gpu_sp("verify_gdn_fold_exact_vh32", 0, 0, b, 4, &p, sizeof p, 4, 32, nrec, 1, 256, 0);
-    gph[s] ^= 1; gpend[s] = 0;
+    const uint32_t path = gdn_pend(s);
+    if (!path) return;
+    const uint64_t mask = G.gmask + (uint64_t)(slot++ & 63) * 4;
+    *(uint32_t *)host(mask) = path;
+    const struct { uint64_t conv_layer_bytes, recurrent_layer_bytes, convolution_state_bytes, codes_layer_bytes, step_tape; uint32_t rows, padding; } p =
+        {GC_LAYER, GR_LAYER, (uint64_t)nrec * GC_LAYER, GR_LAYER, tape(s, 0), (uint32_t)__builtin_popcount(path), 0};
+    SP("verify_gdn_fold_exact_vh32", GRID(32, nrec, 1, 256), p, gdn_cell(s, 0), gdn_cell(s, 1), G.gtape, mask);
+    gdn[s].cell ^= 1; gdn[s].pend = 0;
 }
-void gdn_fold_now(int s) { if (pend_of(s)) { gpu_begin(); gdn_fold(s); gpu_wait(gpu_submit()); } }
-// The lanes of a decode forward of T rows (at most 8, each a session's rows in a run) in the row table's header:
-// SplashLaneRows at byte 288, and (but for a verify tree's, which dtree writes) each lane's rows as a chain of
-// SplashTreeRow at byte 384.
-void gdn_lanes(int T, int fold) {
-    uint8_t *h = (uint8_t *)host(rows_addr()) - ROWS_HDR;
-    nlane = 0;
-    if (vn) { for (int k = 0; k < vn; k++) lane_s[k] = vls[k], lane_f[k] = vlf[k], lane_n[k] = vlr[k]; nlane = vn; }
-    else {
-        const int *r = host(rows_addr());
-        for (int t = 0; t < T; t++) {
-            if (!t || r[2 * t] != r[2 * t - 2]) {
-                for (int k = 0; k < nlane; k++) if (lane_s[k] == r[2 * t]) die("a decode forward holds session %d's rows apart", r[2 * t]);
-                if (nlane == 8) die("a decode forward of more than 8 sessions");
-                lane_s[nlane] = r[2 * t]; lane_f[nlane] = t; lane_n[nlane++] = 0;
-            }
-            lane_n[nlane - 1]++;
+void gdn_fold_now(int s) { if (gdn_pend(s)) { gpu_begin(); gdn_fold(s); gpu_wait(gpu_submit()); } }
+
+// The lanes of a forward of T rows, each a session's rows in a run: a verify's (ver), else the row table's. They go to
+// the table's header (SplashLaneRows), and a decode step's rows as chains (SplashTreeRow); dtree and dlay write a verify's.
+Lane lane[MAXL]; int nlane;
+void lanes_of(int T) {
+    const int *r = host(row_table);
+    uint32_t *lanes = (uint32_t *)((uint8_t *)r - ROWS_HDR + ROWS_LANE), *tree = (uint32_t *)((uint8_t *)r - ROWS_HDR + ROWS_TREE);
+    decoding = DSTEP(T);
+    nlane = ver.n; memcpy(lane, ver.lane, sizeof lane);
+    for (int t = 0; t < T && !ver.n; t++) {
+        const int s = r[2 * t];
+        if (!t || s != lane[nlane - 1].s) {
+            for (int k = 0; k < nlane; k++) if (lane[k].s == s) fatal("a forward holds session %d's rows apart", s);
+            if (nlane == MAXL) fatal("a forward of more than %d sessions", MAXL);
+            lane[nlane++] = (Lane){s, t, 0};
         }
-        uint32_t *tr = (uint32_t *)(h + ROWS_TREE);
-        for (int k = 0; k < nlane; k++)
-            for (int j = 0; j < lane_n[k]; j++) {
-                const int t = lane_f[k] + j;
-                tr[2 * t] = (2u << j) - 1; tr[2 * t + 1] = (j ? (uint32_t)(j - 1) : 0xffffu) | (uint32_t)j << 16;
-            }
+        const uint32_t j = (uint32_t)lane[nlane - 1].n++;
+        if (!decoding) continue;
+        if (j >= QD) fatal("a decode lane of more than %d rows", QD);
+        tree[2 * t] = (2u << j) - 1; tree[2 * t + 1] = (j ? j - 1 : 0xffffu) | j << 16;
     }
-    uint32_t *lr = (uint32_t *)(h + ROWS_LANE);
+    for (int k = 0; k < nlane && !ver.cap; k++) lanes[2 * k] = (uint32_t)lane[k].first, lanes[2 * k + 1] = (uint32_t)lane[k].n;
+}
+// Before a trunk forward: a prompt wants its sessions' whole states, a decode step their pending paths. After it: the
+// cells it wrote are current; a decode step's rows are on the tape, their path pending.
+void gdn_start(void) { for (int k = 0; k < nlane; k++) if (decoding) gdn_pend(lane[k].s); else gdn_fold(lane[k].s); }
+void gdn_end(void) {
     for (int k = 0; k < nlane; k++) {
-        if (lane_n[k] > 16) die("a decode lane of %d rows", lane_n[k]);
-        if (!vn || !vcap) lr[2 * k] = (uint32_t)lane_f[k], lr[2 * k + 1] = (uint32_t)lane_n[k]; // else dlay writes them
-        if (fold) pend_of(lane_s[k]);
+        struct Gdn *g = &gdn[lane[k].s];
+        g->cell ^= 1; g->first = lane[k].first; g->pend = 0;
+        if (!decoding) continue;
+        g->tape ^= 1;
+        if (ver.n) g->tree = 1, g->lane = (uint8_t)k; else g->pend = (2u << (lane[k].n - 1)) - 1;
     }
 }
-// A decode step's GDN layer (Splash's GDN::addDecode): the packed rows G.qkvz into G.goh (bf16, the GGUF's tiled head
-// order), each lane's pending path folded in first.
-typedef struct { uint32_t flags, layer; uint64_t conv_layer_bytes, recurrent_layer_bytes, convolution_state_bytes, pending_tape[8], step_tape[8]; uint32_t pending_path[8]; } GdnDecodeParams;
-void gdn_decode(int idx, uint64_t norm) {
-    GdnDecodeParams p = {3, (uint32_t)idx, GC_LAYER, GR_LAYER, (uint64_t)nrec * GC_LAYER, {0}, {0}, {0}}; // GDN_TILED_HEADS | GDN_SIGMOID_GATE
-    uint64_t b[25] = {G.qkvz, G.gcw + (uint64_t)idx * 8192 * 4 * 2};
-    int most = 0;
-    for (int k = 0; k < 8; k++) {
-        const int s = lane_s[k < nlane ? k : 0];
-        b[2 + k] = gcell_at(s, gph[s]); b[10 + k] = gcell_at(s, gph[s] ^ 1);
-        if (k >= nlane) continue;
-        p.pending_tape[k] = gtape_at(s, gtp[s]) + (uint64_t)idx * GT_LAYER;
-        p.step_tape[k] = gtape_at(s, gtp[s] ^ 1) + (uint64_t)idx * GT_LAYER;
-        p.pending_path[k] = gpend[s];
-        const int pc = __builtin_popcount(gpend[s]);
-        if (lane_n[k] > most) most = lane_n[k];
-        if (pc > most) most = pc;
+
+// Splash's mixer weights (its GgufImage: alphaBeta, convolution, headVector) in its row order, where a key head's value
+// heads sit adjacent (value head h at the GGUF's (h % 2) 16 + h / 2; the images of the q|k|v|z and beta|alpha rows take
+// it by their perm): the convolution weights as bf16 [8192][4] (v channels by head), A as F32 and the dt bias as bf16.
+static int source(int h) { return (h % 2) * 16 + h / 2; }
+static uint16_t bf16_exact(float v) {
+    uint32_t u; memcpy(&u, &v, 4);
+    if (u & 0xffff) fatal("a GDN weight is not bf16-exact"); // Splash loads them only when bf16 holds them
+    return (uint16_t)(u >> 16);
+}
+#define CONV(idx) (G.gcw + (uint64_t)(idx) * 8192 * 4 * 2)
+#define HEADA(idx) (G.gssa + (uint64_t)(idx) * 32 * 4)
+#define HEADB(idx) (G.gdtb + (uint64_t)(idx) * 32 * 2)
+void gdn_load(const Layer *L) {
+    if (L->cw->ty || L->cw->ne[1] != 8192 || L->ssa->ty || L->dt->ty || L->sn->ty || L->qkvz->ne[1] != 12288 || L->ba->ne[1] != 64)
+        fatal("%s: unexpected GDN tensors", L->cw->name);
+    const float *cw = data(L->cw), *a = data(L->ssa), *dt = data(L->dt);
+    uint16_t *c = host(CONV(L->idx)), *d = host(HEADB(L->idx));
+    for (int ch = 0; ch < 8192; ch++) {
+        const int m = ch - 4096, from = m < 0 ? ch : 4096 + source(m / 128) * 128 + m % 128;
+        for (int k = 0; k < 4; k++) c[ch * 4 + k] = bf16_exact(cw[from * 4 + k]);
     }
-    b[18] = G.gtape; b[19] = G.gssa + (uint64_t)idx * 32 * 4; b[20] = G.gdtb + (uint64_t)idx * 32 * 2; b[21] = norm; b[22] = G.goh;
-    b[23] = rows_addr() - ROWS_HDR + ROWS_TREE; b[24] = rows_addr() - ROWS_HDR + ROWS_LANE;
+    for (int h = 0; h < 32; h++) ((float *)host(HEADA(L->idx)))[h] = a[source(h)], d[h] = bf16_exact(dt[source(h)]);
+}
+
+enum { FLAGS = 3 }; // GDN_TILED_HEADS | GDN_SIGMOID_GATE
+// A decode step's layer (Splash's GDN::addDecode): the packed rows G.qkvz into G.goh (bf16, the GGUF's tiled head
+// order), each lane's pending path folded in first.
+static void decode(const Layer *L) {
+    const uint64_t idx = (uint64_t)L->idx;
+    struct { uint32_t flags, layer; uint64_t conv_layer_bytes, recurrent_layer_bytes, convolution_state_bytes, pending_tape[MAXL], step_tape[MAXL]; uint32_t pending_path[MAXL]; } p =
+        {FLAGS, (uint32_t)idx, GC_LAYER, GR_LAYER, (uint64_t)nrec * GC_LAYER, {0}, {0}, {0}};
+    uint64_t b[25] = {G.qkvz, CONV(idx), [18] = G.gtape, HEADA(idx), HEADB(idx), ga(L->sn), G.goh, row_table - ROWS_HDR + ROWS_TREE, row_table - ROWS_HDR + ROWS_LANE};
+    int most = 0;
+    for (int k = 0; k < MAXL; k++) {
+        const int l = k < nlane ? k : 0, s = lane[l].s, path = __builtin_popcount(gdn[s].pend);
+        b[2 + k] = gdn_cell(s, 0); b[10 + k] = gdn_cell(s, 1);
+        if (k >= nlane) continue;
+        p.pending_tape[k] = tape(s, 0) + idx * GT_LAYER; p.step_tape[k] = tape(s, 1) + idx * GT_LAYER; p.pending_path[k] = gdn[s].pend;
+        if (lane[l].n > most) most = lane[l].n;
+        if (path > most) most = path;
+    }
     // sixteen simdgroups a threadgroup where each of the 32 value heads' has a core of its own (GDN::decodeSimdgroups,
     // kApple10Gdn), else eight
-    const int sg16 = 32 * nlane <= (gpu_cores() ? gpu_cores() : 40);
-    char fn[48]; snprintf(fn, sizeof fn, "verify_gdn_fused_vh32_f32%s%s", sg16 ? "_sg16" : "", most > 8 ? "_r16" : "");
-    gpu_sp(fn, 0, 0, b, 25, &p, sizeof p, 25, 32, nlane, 1, sg16 ? 512 : 256, 0);
+    const int wide = 32 * nlane <= gpu_cores();
+    gpu_run(key("verify_gdn_fused_vh32_f32%s%s", wide ? "_sg16" : "", most > 8 ? "_r16" : ""), b, 25, &p, sizeof p, GRID(32, nlane, 1, wide ? 512 : 256));
 }
-// A prompt's GDN layer (Splash's GDN::addPrefill) of session s: the packed rows G.qkvz into G.goh, in runs split at
-// the captured row (at; 0: none), whose convolution rows and recurrent state go to cap's cell. f: its first row in the forward.
-void gdn_prefill(int s, int idx, uint64_t norm, int f, int T, int at, uint64_t cap) {
-    const uint64_t qkvz = G.qkvz + (uint64_t)f * 12544 * 2, q = G.gdp, k = q + (uint64_t)T * 2048 * 2, v = k + (uint64_t)T * 2048 * 2, rr = v + (uint64_t)T * 4096 * 2;
-    const uint64_t dec = rr + (uint64_t)T * 4096 * 2, beta = dec + (uint64_t)T * 32 * 4;
-    const uint64_t cur = gcell_at(s, gph[s]), nxt = gcell_at(s, gph[s] ^ 1), cs = (uint64_t)nrec * GC_LAYER;
-    const uint64_t ccap = cap + (uint64_t)idx * GC_LAYER, rcap = cap + cs + (uint64_t)idx * GR_LAYER;
-    uint64_t conv = cur + (uint64_t)idx * GC_LAYER, rec = cur + cs + (uint64_t)idx * GR_LAYER;
-    const uint64_t rec_out = nxt + cs + (uint64_t)idx * GR_LAYER;
-    const int split = at > 0 && at < T;
-    for (int run = 0, b0 = 0; run <= split; run++) {
-        const int e = run < split ? at : T;
-        const uint32_t n = (uint32_t)(e - b0);
-        const uint64_t conv_out = run < split ? ccap : nxt + (uint64_t)idx * GC_LAYER;
-        const uint64_t bq = q + (uint64_t)b0 * 2048 * 2, bk = k + (uint64_t)b0 * 2048 * 2, bv = v + (uint64_t)b0 * 4096 * 2;
-        const uint64_t bd = dec + (uint64_t)b0 * 32 * 4, bb = beta + (uint64_t)b0 * 32 * 2;
-        const uint64_t pb[11] = {qkvz + (uint64_t)b0 * 12544 * 2, G.gcw + (uint64_t)idx * 8192 * 4 * 2, conv, conv_out, bq, bk, bv,
-                                 G.gssa + (uint64_t)idx * 32 * 4, G.gdtb + (uint64_t)idx * 32 * 2, bd, bb};
-        gpu_sp("prefill_gdn_prepare_vh32", 0, 0, pb, 11, &n, 4, 11, (int)n * 16, 1, 1, 128, 0);
-        const uint64_t sb[8] = {bq, bk, bv, bd, bb, rec, rec_out, rr + (uint64_t)b0 * 4096 * 2};
-        gpu_sp("prefill_gdn_scan_vh32", 0, 0, sb, 8, &n, 4, 8, 32 * 128 / 16, 1, 1, 128, 0);
-        if (run < split) RUN("wcopy", 0, (GR_LAYER / 16 + 255) / 256, 1, 256, .p = {rec_out, rcap}, .i = {GR_LAYER / 16});
-        conv = conv_out; rec = rec_out; b0 = e;
+// A prompt's layer (Splash's GDN::addPrefill) of lane l: the packed rows into G.goh, in runs split at the captured row
+// (q4_cap; 0: none), whose convolution rows and recurrent state go to the capture slot's cell.
+static void prompt(const Layer *L, int l) {
+    const int s = lane[l].s, T = lane[l].n, at = q4_cap[l], runs = 1 + (at > 0 && at < T);
+    const uint64_t conv = (uint64_t)L->idx * GC_LAYER, rec = (uint64_t)nrec * GC_LAYER + (uint64_t)L->idx * GR_LAYER, rows = (uint64_t)lane[l].first;
+    const uint64_t from = gdn_cell(s, 0), to = gdn_cell(s, 1), cap = G.cap + (uint64_t)l * capb, packed = G.qkvz + rows * 12544 * 2;
+    // the prepared rows: q, k, v, the scan's output, the decay and beta (bf16 but the decay)
+    static const int width[6] = {2048 * 2, 2048 * 2, 4096 * 2, 4096 * 2, 32 * 4, 32 * 2};
+    uint64_t x[6] = {G.gdp};
+    for (int i = 1; i < 6; i++) x[i] = x[i - 1] + (uint64_t)T * width[i - 1];
+    const uint64_t out = x[3];
+    for (int run = 0, r = 0; run < runs; run++) {
+        const uint32_t n = (uint32_t)((run + 1 < runs ? at : T) - r);
+        const uint64_t conv_out = (run + 1 < runs ? cap : to) + conv;
+        SP("prefill_gdn_prepare_vh32", GRID((int)n * 16, 1, 1, 128), n, packed + (uint64_t)r * 12544 * 2, CONV(L->idx), (run ? cap : from) + conv, conv_out,
+           x[0], x[1], x[2], HEADA(L->idx), HEADB(L->idx), x[4], x[5]);
+        SP("prefill_gdn_scan_vh32", GRID(32 * 128 / 16, 1, 1, 128), n, x[0], x[1], x[2], x[4], x[5], (run ? to : from) + rec, to + rec, x[3]);
+        if (run + 1 < runs) copy(to + rec, cap + rec, GR_LAYER);
+        for (int i = 0; i < 6; i++) x[i] += (uint64_t)n * width[i];
+        r += (int)n;
     }
-    if (at == T) { // the state after the last row: the next cell's
-        RUN("wcopy", 0, (GR_LAYER / 16 + 255) / 256, 1, 256, .p = {rec_out, rcap}, .i = {GR_LAYER / 16});
-        RUN("wcopy", 0, (GC_LAYER / 16 + 255) / 256, 1, 256, .p = {nxt + (uint64_t)idx * GC_LAYER, ccap}, .i = {GC_LAYER / 16});
-    }
-    const uint32_t flags = 3;
-    const uint64_t gb[4] = {rr, qkvz, norm, G.goh + (uint64_t)f * 4096 * 2};
-    gpu_sp("prefill_gdn_gate_vh32_f32", 0, 0, gb, 4, &flags, 4, 4, T * 32, 1, 1, 128, 0);
+    if (at == T) copy(to + rec, cap + rec, GR_LAYER), copy(to + conv, cap + conv, GC_LAYER); // the state after the last row
+    const uint32_t flags = FLAGS;
+    SP("prefill_gdn_gate_vh32_f32", GRID(T * 32, 1, 1, 128), flags, out, packed, ga(L->sn), G.goh + rows * 4096 * 2);
+}
+// A recurrent layer on the mix G.mixb into G.brb, through Splash's packed rows (bf16, 12544 a row)
+void recurrent(Layer *L, int T) {
+    static const int off[2] = {0, 12288};
+    proj_fused(2, (Ten *[]){L->qkvz, L->ba}, T, G.mixb, G.qkvz, 12544, off);
+    if (decoding) decode(L); else for (int l = 0; l < nlane; l++) prompt(L, l);
+    proj('a', L->so, T, G.goh, G.brb, 0, D, 0);
 }

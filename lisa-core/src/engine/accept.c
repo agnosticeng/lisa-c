@@ -3,164 +3,116 @@
 #include <math.h>
 
 // Splash's acceptance model (VerifyBudget) and lookup rates (LookupAcceptance), greedy sessions' and sampled ones' apart,
-// which dtree's estimates read (q4_dverify's cal). The model: a draft step of probability q at proposal position p is
+// which dtree's estimates read (q4_dlane's cal). The model: a draft step of probability q at proposal position p is
 // accepted with probability sigmoid(slope logit(q) + intercept[p]), from a prior refitted every 64 cycles to the last
 // 4096 labels (a maximum a posteriori fit by damped Newton steps); a label whose cap bounds its chance is the cap's.
 // The rates: a lookup token's chance by the match's length, its depth and its agreement with the draft, a fitted table
 // that counts of the cycles' own outcomes, decayed by half every 4096 labels, move.
-enum { VB_POS = 7, VB_PAR = 1 + VB_POS, VB_LABELS = 4096, VB_REFIT = 64 };
-typedef struct { float feature, cap; int position, accepted; } vb_label;
-static const double vb_prior[VB_PAR] = {0.7, 0.0, -0.35, -0.8, -0.75, -0.75, -0.85, -0.45};
-static float vb_acc[2][VB_PAR] = {{0.7f, 0.0f, -0.35f, -0.8f, -0.75f, -0.75f, -0.85f, -0.45f},
-                                  {0.7f, 0.0f, -0.35f, -0.8f, -0.75f, -0.75f, -0.85f, -0.45f}};
-static vb_label vb_lab[2][VB_LABELS];
-static int vb_n[2], vb_next[2];
-static long vb_cycles;
-static double vb_logit(double p) { p = p < 1e-6 ? 1e-6 : p > 1 - 1e-6 ? 1 - 1e-6 : p; return log(p / (1 - p)); }
-static double vb_prec(int i) { return i ? 4.0 : 50.0; }
-static int vb_capped(const vb_label *l, double z) { return l->cap < 1 && z > vb_logit(l->cap); }
-static double vb_objective(const vb_label *L, int n, const double *th) {
+enum { POSITIONS = 7, TERMS = 1 + POSITIONS, LABELS = 4096, REFIT = 64 };
+typedef struct { float feature, cap; int position, accepted; } Label;
+#define PRIOR {0.7, 0.0, -0.35, -0.8, -0.75, -0.75, -0.85, -0.45}
+static const double prior[TERMS] = PRIOR;
+static float terms[2][TERMS] = {PRIOR, PRIOR};
+static struct Policy { int n, next; Label label[LABELS]; double count[6][6][4][2]; } policy[2]; // count: accepted, labels
+
+static double inside(double p) { return p < 1e-6 ? 1e-6 : p > 1 - 1e-6 ? 1 - 1e-6 : p; }
+static double precision(int i) { return i ? 4.0 : 50.0; }
+static int capped(const Label *l, double z) { const double c = inside(l->cap); return l->cap < 1 && z > log(c / (1 - c)); }
+static double objective(const struct Policy *m, const double *t) {
     double v = 0;
-    for (int k = 0; k < n; k++) {
-        const vb_label *l = &L[k];
-        const double z = th[0] * l->feature + th[1 + l->position];
-        if (vb_capped(l, z)) {
-            const double c = l->cap < 1e-6 ? 1e-6 : l->cap > 1 - 1e-6 ? 1 - 1e-6 : l->cap;
-            v -= l->accepted ? log(c) : log1p(-c);
-            continue;
-        }
-        const double m = l->accepted ? z : -z;
-        v += m > 0 ? log1p(exp(-m)) : -m + log1p(exp(m));
+    for (const Label *l = m->label; l < m->label + m->n; l++) {
+        const double z = t[0] * l->feature + t[1 + l->position], c = inside(l->cap), a = l->accepted ? z : -z;
+        v += capped(l, z) ? -(l->accepted ? log(c) : log1p(-c)) : a > 0 ? log1p(exp(-a)) : -a + log1p(exp(a));
     }
-    for (int i = 0; i < VB_PAR; i++) v += 0.5 * vb_prec(i) * (th[i] - vb_prior[i]) * (th[i] - vb_prior[i]);
+    for (int i = 0; i < TERMS; i++) v += 0.5 * precision(i) * (t[i] - prior[i]) * (t[i] - prior[i]);
     return v;
 }
-// x with h x = g, by Gaussian elimination with partial pivoting
-static void vb_solve(double h[VB_PAR][VB_PAR], double *g, double *x) {
-    for (int c = 0; c < VB_PAR; c++) {
-        int p = c;
-        for (int r = c + 1; r < VB_PAR; r++) if (fabs(h[r][c]) > fabs(h[p][c])) p = r;
-        for (int k = 0; k < VB_PAR; k++) { const double t = h[c][k]; h[c][k] = h[p][k]; h[p][k] = t; }
-        { const double t = g[c]; g[c] = g[p]; g[p] = t; }
-        for (int r = c + 1; r < VB_PAR; r++) {
-            const double f = h[r][c] / h[c][c];
-            for (int k = c; k < VB_PAR; k++) h[r][k] -= f * h[c][k];
-            g[r] -= f * g[c];
-        }
-    }
-    for (int r = VB_PAR - 1; r >= 0; r--) {
-        double s = g[r];
-        for (int k = r + 1; k < VB_PAR; k++) s -= h[r][k] * x[k];
-        x[r] = s / h[r][r];
-    }
-}
-static void vb_fit(int smp) {
-    const vb_label *L = vb_lab[smp];
-    const int n = vb_n[smp];
-    double th[VB_PAR];
-    for (int i = 0; i < VB_PAR; i++) th[i] = vb_acc[smp][i];
-    double cur = vb_objective(L, n, th);
+static void fit(const struct Policy *m, float *out) {
+    double t[TERMS], at;
+    for (int i = 0; i < TERMS; i++) t[i] = out[i];
+    at = objective(m, t);
     for (int it = 0; it < 16; it++) {
-        double g[VB_PAR] = {0}, h[VB_PAR][VB_PAR] = {{0}}, step[VB_PAR], nx[VB_PAR], val = cur, sc = 1;
-        for (int k = 0; k < n; k++) {
-            const vb_label *l = &L[k];
+        // the gradient, and the curvature: every term's own, and the slope's with each intercept (the intercepts share none)
+        double g[TERMS], own[TERMS], cross[TERMS] = {0}, step[TERMS], to[TERMS], v = at, scale = 1, most = 0;
+        for (int i = 0; i < TERMS; i++) own[i] = precision(i), g[i] = own[i] * (t[i] - prior[i]);
+        for (const Label *l = m->label; l < m->label + m->n; l++) {
             const int b = 1 + l->position;
-            const double z = th[0] * l->feature + th[b];
-            if (vb_capped(l, z)) continue;
-            const double p = 1 / (1 + exp(-z)), res = p - (l->accepted ? 1 : 0), w = p * (1 - p);
-            g[0] += res * l->feature; g[b] += res;
-            h[0][0] += w * l->feature * l->feature; h[0][b] += w * l->feature; h[b][0] += w * l->feature; h[b][b] += w;
+            const double z = t[0] * l->feature + t[b], p = 1 / (1 + exp(-z)), miss = p - l->accepted, w = p * (1 - p);
+            if (capped(l, z)) continue;
+            g[0] += miss * l->feature; g[b] += miss;
+            own[0] += w * l->feature * l->feature; own[b] += w; cross[b] += w * l->feature;
         }
-        for (int i = 0; i < VB_PAR; i++) g[i] += vb_prec(i) * (th[i] - vb_prior[i]), h[i][i] += vb_prec(i);
-        vb_solve(h, g, step);
-        int moved = 0;
-        for (int hv = 0; hv < 30 && !moved; hv++, sc *= 0.5) {
-            for (int i = 0; i < VB_PAR; i++) nx[i] = th[i] - sc * step[i];
-            val = vb_objective(L, n, nx);
-            moved = val <= cur;
-        }
-        if (!moved) break;
-        double big = 0;
-        for (int i = 0; i < VB_PAR; i++) big = fmax(big, fabs(nx[i] - th[i])), th[i] = nx[i];
-        cur = val;
-        if (big < 1e-9) break;
+        for (int i = 1; i < TERMS; i++) g[0] -= cross[i] / own[i] * g[i], own[0] -= cross[i] / own[i] * cross[i];
+        step[0] = g[0] / own[0];
+        for (int i = 1; i < TERMS; i++) step[i] = (g[i] - cross[i] * step[0]) / own[i];
+        int halved = 0;
+        do {
+            for (int i = 0; i < TERMS; i++) to[i] = t[i] - scale * step[i];
+            v = objective(m, to); scale *= 0.5;
+        } while (!(v <= at) && ++halved < 30);
+        if (halved == 30) break;
+        for (int i = 0; i < TERMS; i++) most = fmax(most, fabs(to[i] - t[i])), t[i] = to[i];
+        at = v;
+        if (most < 1e-9) break;
     }
-    for (int i = 0; i < VB_PAR; i++) vb_acc[smp][i] = (float)th[i];
+    for (int i = 0; i < TERMS; i++) out[i] = (float)t[i];
 }
-// [match length 3, 4-7, 8-15, 16-31, 32-63, 64][depth 0, 1, 2-3, 4-7, 8-15, 16+][agreement: the draft's top candidate,
-// another candidate, none, unknown], Splash's fitted table
-static const float lk_prior[6][6][4] = {
-    {{0.966f, 0.214f, 0.125f, 0.648f}, {0.973f, 0.307f, 0.232f, 0.709f}, {0.980f, 0.516f, 0.559f, 0.787f},
-     {0.979f, 0.652f, 0.732f, 0.830f}, {0.973f, 0.569f, 0.551f, 0.856f}, {0.979f, 0.634f, 0.617f, 0.911f}},
-    {{0.975f, 0.249f, 0.153f, 0.749f}, {0.980f, 0.349f, 0.276f, 0.798f}, {0.985f, 0.564f, 0.614f, 0.857f},
-     {0.984f, 0.694f, 0.775f, 0.888f}, {0.980f, 0.616f, 0.607f, 0.906f}, {0.984f, 0.678f, 0.670f, 0.943f}},
-    {{0.981f, 0.307f, 0.163f, 0.812f}, {0.985f, 0.419f, 0.292f, 0.851f}, {0.989f, 0.634f, 0.633f, 0.897f},
-     {0.988f, 0.753f, 0.789f, 0.920f}, {0.985f, 0.682f, 0.626f, 0.933f}, {0.989f, 0.738f, 0.688f, 0.960f}},
-    {{0.987f, 0.327f, 0.220f, 0.867f}, {0.990f, 0.441f, 0.374f, 0.896f}, {0.992f, 0.655f, 0.714f, 0.929f},
-     {0.992f, 0.770f, 0.844f, 0.946f}, {0.990f, 0.702f, 0.708f, 0.955f}, {0.992f, 0.756f, 0.761f, 0.973f}},
-    {{0.995f, 0.648f, 0.439f, 0.935f}, {0.996f, 0.750f, 0.624f, 0.950f}, {0.997f, 0.878f, 0.874f, 0.967f},
-     {0.997f, 0.927f, 0.937f, 0.975f}, {0.996f, 0.899f, 0.871f, 0.979f}, {0.997f, 0.921f, 0.898f, 0.988f}},
-    {{0.999f, 0.955f, 0.859f, 0.993f}, {1.000f, 0.972f, 0.928f, 0.995f}, {1.000f, 0.988f, 0.982f, 0.997f},
-     {1.000f, 0.993f, 0.992f, 0.997f}, {1.000f, 0.990f, 0.981f, 0.998f}, {1.000f, 0.993f, 0.986f, 0.999f}},
+
+// Splash's fitted table, in thousandths: [match length 3, 4-7, 8-15, 16-31, 32-63, 64][depth 0, 1, 2-3, 4-7, 8-15, 16+]
+// [agreement: the draft's top candidate, another candidate, none, unknown]
+static const short table[6][6][4] = {
+    {{966, 214, 125, 648}, {973, 307, 232, 709}, {980, 516, 559, 787}, {979, 652, 732, 830}, {973, 569, 551, 856}, {979, 634, 617, 911}},
+    {{975, 249, 153, 749}, {980, 349, 276, 798}, {985, 564, 614, 857}, {984, 694, 775, 888}, {980, 616, 607, 906}, {984, 678, 670, 943}},
+    {{981, 307, 163, 812}, {985, 419, 292, 851}, {989, 634, 633, 897}, {988, 753, 789, 920}, {985, 682, 626, 933}, {989, 738, 688, 960}},
+    {{987, 327, 220, 867}, {990, 441, 374, 896}, {992, 655, 714, 929}, {992, 770, 844, 946}, {990, 702, 708, 955}, {992, 756, 761, 973}},
+    {{995, 648, 439, 935}, {996, 750, 624, 950}, {997, 878, 874, 967}, {997, 927, 937, 975}, {996, 899, 871, 979}, {997, 921, 898, 988}},
+    {{999, 955, 859, 993}, {1000, 972, 928, 995}, {1000, 988, 982, 997}, {1000, 993, 992, 997}, {1000, 990, 981, 998}, {1000, 993, 986, 999}},
 };
-static double lk_cnt[2][6][6][4][2]; // accepted, labels
-int lk_dbucket(int d) { const int b = d ? 32 - __builtin_clz((unsigned)d) : 0; return b < 5 ? b : 5; }
-int lk_lbucket(int m) { const int b = 32 - __builtin_clz((unsigned)m) - 2; return b < 5 ? b : 5; }
-static void lk_observe(int smp, int len, const int *agr, int ver, int took) {
-    const int l = lk_lbucket(len), nl = took + 1 < ver ? took + 1 : ver;
-    const double decay = exp2(-(double)nl / 4096);
-    for (int i = 0; i < 6 * 6 * 4 * 2; i++) (&lk_cnt[smp][0][0][0][0])[i] *= decay;
-    for (int d = 0; d < nl; d++) {
-        double *c = lk_cnt[smp][l][lk_dbucket(d)][agr[d]], *u = lk_cnt[smp][l][lk_dbucket(d)][3];
-        const double y = d < took;
-        c[0] += y; c[1] += 1;
-        if (agr[d] != 3) u[0] += y, u[1] += 1;
+static int bits(int x) { return x ? 32 - __builtin_clz((unsigned)x) : 0; }
+static int bucket(int b) { return b < 5 ? b : 5; }
+static double rate(const struct Policy *m, int l, int d, int a) { const double *c = m->count[l][d][a]; return (c[0] + 4 * (float)(table[l][d][a] / 1000.0)) / (c[1] + 4); }
+double lookup_rate(int smp, int match, int depth, int agreement) { return rate(&policy[smp], bucket(bits(match) - 2), bucket(bits(depth)), agreement); }
+static void observe_lookup(struct Policy *m, int match, const int *agreement, int verified, int took) {
+    const int n = took + 1 < verified ? took + 1 : verified;
+    const double decay = exp2(-(double)n / LABELS);
+    for (int i = 0; i < 6 * 6 * 4 * 2; i++) (&m->count[0][0][0][0])[i] *= decay;
+    for (int d = 0; d < n; d++) {
+        double (*c)[2] = m->count[bucket(bits(match) - 2)][bucket(bits(d))];
+        c[agreement[d]][0] += d < took; c[agreement[d]][1] += 1;
+        if (agreement[d] != 3) c[3][0] += d < took, c[3][1] += 1;
     }
 }
-// The lookup rates of a session's policy: [length][depth][agreement], as dcal passes them
-const float *dcal_rates(int s) {
-    static float r[6 * 6 * 4];
-    const int smp = sampled(s);
-    for (int l = 0; l < 6; l++) for (int d = 0; d < 6; d++) for (int a = 0; a < 4; a++) {
-        const double *c = lk_cnt[smp][l][d][a];
-        r[(l * 6 + d) * 4 + a] = (float)((c[0] + 4 * lk_prior[l][d][a]) / (c[1] + 4));
-    }
-    return r;
+
+uint64_t mix64(uint64_t z) {
+    z += 0x9e3779b97f4a7c15ull; z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull; z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
 }
-// dtree's estimates for a session (q4_dverify's cal)
-const float *dcal(int s) {
-    static float cal[Q4_DCAL];
+// dtree's estimates for a session: the model's terms, the rates, then a sampled session's temperature and its cycle's
+// noise, which draws its tree's children (Splash's cycleNoise)
+const float *estimates(int s) {
+    static struct { float terms[TERMS], rate[6][6][4], temperature; uint32_t noise[2]; } e;
+    static uint64_t cycles;
+    _Static_assert(sizeof e == Q4_DCAL * 4, "dtree's layout");
     const int smp = sampled(s);
-    for (int i = 0; i < VB_PAR; i++) cal[i] = vb_acc[smp][i];
-    for (int l = 0; l < 6; l++) for (int d = 0; d < 6; d++) for (int a = 0; a < 4; a++) {
-        const double *c = lk_cnt[smp][l][d][a];
-        cal[8 + (l * 6 + d) * 4 + a] = (float)((c[0] + 4 * lk_prior[l][d][a]) / (c[1] + 4));
-    }
-    // a sampled session's temperature and its cycle's noise, which draws its tree's children (Splash's cycleNoise)
-    static uint64_t cycle;
-    const uint64_t noise = smp ? mix64(S[s].smp.seed ^ mix64(++cycle)) : 0;
-    const uint32_t lo = (uint32_t)noise, hi = (uint32_t)(noise >> 32);
-    cal[152] = smp ? S[s].smp.temperature : 0;
-    memcpy(&cal[153], &lo, 4); memcpy(&cal[154], &hi, 4);
-    return cal;
+    const uint64_t noise = smp ? mix64(S[s].smp.seed ^ mix64(++cycles)) : 0;
+    memcpy(e.terms, terms[smp], sizeof e.terms);
+    for (int l = 0; l < 6; l++) for (int d = 0; d < 6; d++) for (int a = 0; a < 4; a++) e.rate[l][d][a] = (float)rate(&policy[smp], l, d, a);
+    e.temperature = smp ? S[s].smp.temperature : 0;
+    memcpy(e.noise, &noise, sizeof noise);
+    return (const float *)&e;
 }
 // A finished cycle's labels (q4_dcycle_labels) into the model and the rates
-void dobserve(int s, int lane) {
-    const int *o = q4_dcycle_labels(lane), smp = sampled(s);
-    const float *of = (const float *)o;
+void observe_labels(int s, int lane) {
+    static long cycles;
+    const int *o = q4_dcycle_labels(lane);
+    struct Policy *m = &policy[sampled(s)];
+    const struct { int position; float feature; int accepted; float cap; } *from = (const void *)(o + 1);
     for (int k = 0; k < o[0]; k++) {
-        const vb_label l = {of[1 + 4 * k + 1], of[1 + 4 * k + 3], o[1 + 4 * k], o[1 + 4 * k + 2]};
-        if (l.position < 0 || l.position >= VB_POS || !isfinite(l.feature) || !(l.cap >= 0 && l.cap <= 1)) continue;
-        if (vb_n[smp] < VB_LABELS) vb_lab[smp][vb_n[smp]++] = l;
-        else vb_lab[smp][vb_next[smp]] = l, vb_next[smp] = (vb_next[smp] + 1) % VB_LABELS;
+        const Label l = {from[k].feature, from[k].cap, from[k].position, from[k].accepted != 0};
+        if (l.position < 0 || l.position >= POSITIONS || !isfinite(l.feature) || !(l.cap >= 0 && l.cap <= 1)) continue;
+        m->label[m->next] = l; m->next = (m->next + 1) % LABELS; m->n += m->n < LABELS;
     }
-    if (o[65] > 0 && o[64] >= 3) lk_observe(smp, o[64], o + 67, o[65], o[66]);
-    if (++vb_cycles % VB_REFIT == 0) for (int m = 0; m < 2; m++) if (vb_n[m]) {
-        vb_fit(m);
-        if (checks.stat) {
-            fprintf(stderr, "acceptance (%s, %d labels): slope %.3f, intercepts", m ? "sampled" : "greedy", vb_n[m], vb_acc[m][0]);
-            for (int i = 1; i < VB_PAR; i++) fprintf(stderr, " %.3f", vb_acc[m][i]);
-            fprintf(stderr, "\n");
-        }
-    }
+    if (o[65] > 0 && o[64] >= 3) observe_lookup(m, o[64], o + 67, o[65], o[66]);
+    if (++cycles % REFIT) return;
+    for (int p = 0; p < 2; p++) if (policy[p].n) fit(&policy[p], terms[p]);
 }

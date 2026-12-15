@@ -1,0 +1,49 @@
+# What tools/kpack.c must not rename. The Metal language's and library's names that the kernels use:
+Activation Cols Count Ep Fn Format INFINITY INT_MAX Id K4 Layout METAL MetalPerformancePrimitives P0 P1 RK RV Rows Rp
+Scale TY V2 _Pragma __METAL_VERSION__ __attribute__ _a a0 a1 abs acc ad add alignas all always_inline am any array
+as_type at atomic_exchange_explicit atomic_fetch_add_explicit atomic_fetch_max_explicit atomic_fetch_or_explicit
+atomic_load_explicit atomic_store_explicit atomic_thread_fence atomic_uint auto b0 b1 back base begin bf bfloat
+bfloat2 bfloat4 bg bias bins bits block bm body bool bool4 break bu buf buffer bv byte c0 c1 case cc ch channel char
+char4 ci ck clamp clang class clz cm coherent col cols column columns const const_cast constant constexpr continue
+coord cos count cr cs ct ctz data decay decltype default define defined delta depth desc descriptor destination device
+dextents dimension distance divide divisor do dot dr ds dst dy edge element elif else end endif enum equal even
+execution_simdgroup execution_simdgroups exp exp2 extent extents fabs false fast fc fi first flags float float2 float4
+floor fm fma fn for format fp function_constant fv g0 g1 get_capacity get_destination_cooperative_tensor
+get_multidimensional_index get_right_input_cooperative_tensor gi gm group groups gs gv h0 h1 h2 h4 half half2 half4 hb
+hd hh hi host_name hs hv id idx if ifdef ifndef in include index indices infinity inline input inputs int int2 int8_t
+integral_constant is_function_constant_defined is_same is_same_v is_valid_element it item iv j2 k0 k2 kernel kh kp kr
+ks kt kv l0 l1 l2 layout lb left lg li ln lo load local location log log2 long lp lq lr ls lv m0 m1 ma mask math_mode
+matmul2d matmul2d_descriptor max maximum mb mc md mem_device mem_flags mem_none mem_threadgroup memory
+memory_order_relaxed memory_order_seq_cst metal metal_stdlib metal_tensor mi min mn mode most mpp ms mt multiply
+multiply_accumulate mv mx my n2 namespace nan nc next ni nl no noinline normalized ns nullptr numeric_limits nv o0 o1
+odd offset offsets ok on op operator or order origin other out p0 p1 pa packed packed_uint4 params pb pc pk plane pm
+point popcount pos pr pragma precise prev pt ptr push pv q0 qc qh ql qs r0 rank rate reinterpret_cast relaxed
+remaining res reserved resident result return rint rm row rows rq rs rsqrt rt run s0 s1 s2 s3 safe sb sc scalar scale
+se second select self sg sh sign simd_all simd_any simd_ballot simd_broadcast simd_max simd_min
+simd_prefix_exclusive_sum simd_prefix_inclusive_sum simd_shuffle simd_shuffle_up simd_shuffle_xor simd_sum simd_vote
+simdgroup_barrier simdgroup_index_in_threadgroup simdgroup_matrix simdgroup_multiply_accumulate sin size_t sizeof
+slice sm source sp sqrt st start state static static_assert static_cast step store stride strides struct sum switch t0
+t1 tanh target tb te template tensor tensor_inline tensor_ops tensors tg th this thread thread_elements
+thread_index_in_simdgroup thread_index_in_threadgroup thread_position_in_grid thread_scope_device threadgroup
+threadgroup_barrier threadgroup_position_in_grid threadgroups_per_grid threads threads_per_grid threshold ti tk tl to
+top tr true typedef typename uchar uchar4 uint uint16_t uint2 uint3 uint32_t uint4 uint64_t ulong undef union units
+unroll up us ushort ushort2 ushort3 ushort4 using v0 v1 val value values vec vo void vote_t vv w0 w1 w4 weights while
+wi width wk write ws wt wv x4 xf xn xr xs xv xy y4 zw zz
+# What lisa names: its kernels, and the macros it defines for a compile (a name in a literal or beside ## keeps its own by itself):
+FmtAF4G64 FmtBF16 FmtIQ4NL FmtIQ4XS FmtQ4K FmtQ5K FmtQ6K FmtQ80 LISA_FMT_F LISA_FMT_NONE LISA_FMT_f argmax
+attention_block_lists attention_q8_commit_kv2_vt attention_q8_qkv_kv2_g8_vt_f32 attention_q8_sparse_halves_kv2_g8_vt
+attention_q8_sparse_kv2_g8_vt attention_sparse_reduce_kv2_g8_vt block_indexer_commit block_indexer_pending
+block_indexer_pool block_indexer_pool_tree block_indexer_project block_indexer_score block_indexer_score_tree
+block_indexer_select block_indexer_select_tree dattn dcap dconv dedge dembed dkv dkvp dlay dlook dqk drms
+dtop16 dtop16r dtree dwalk embed gguf_column_a gguf_column_a_f32 gguf_column_fused gguf_column_l gguf_column_u
+gguf_float_bf16_bf16 gguf_float_bf16_f32 gguf_float_f32_bf16 gguf_float_f32_f32 gguf_float_na_bf16_bf16
+gguf_float_na_bf16_f32 gguf_float_na_f32_bf16 gguf_float_na_f32_f32 gguf_matrix_u_m16 gguf_prefill_u hcopy
+hyper_connection_combine hyper_connection_combine_norm hyper_connection_low hyper_connection_norm moe_combine
+moe_combine_vec moe_expert_gguf_chained moe_expert_gguf_down moe_expert_gguf_gate_up moe_gather_rows moe_group_routes
+moe_group_routes_verified moe_route_select_f32 ngram_embedding_gate pick pickg pickr ple_commit ple_conv ple_rows
+prefill_gdn_gate_vh32_f32 prefill_gdn_prepare_vh32 prefill_gdn_scan_vh32 repack rkick rms rope_build_tables
+rope_build_tree_tables rowcopy state_dequantize state_quantize tobf verify_gdn_fold_exact_vh32
+verify_gdn_fused_vh32_f32 verify_gdn_fused_vh32_f32_r16 verify_gdn_fused_vh32_f32_sg16
+verify_gdn_fused_vh32_f32_sg16_r16 wcopy
+# Names pasted together with ##:
+SPLASH_STORE_MAXIMA_int8_t

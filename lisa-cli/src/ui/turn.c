@@ -228,7 +228,7 @@ void ui_tick(long tokens, int used, int max, int agents) {
     if (!t_start) t_start = t;
     if (tok_start < 0) { tok_start = tokens; t_first = t; }
     tok_now = tokens; ctx_used = used; agents_now = agents;
-    if (max && !S.ctx) S.ctx = max;
+    if (max && !session_info.ctx) session_info.ctx = max;
     if (!dirty && !resized && t - t_draw < 0.08) return;
     t_draw = t; dirty = 0; resized = 0;
     turn_draw(t);

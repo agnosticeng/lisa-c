@@ -3,41 +3,42 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Kernel arguments: device addresses, integers and floats, passed by value with every dispatch.
-typedef struct { uint64_t p[12]; int32_t i[12]; float f[4]; } A; // p10, p11: session stride and row table, set by dispatch (ops.c)
-
+// One shared buffer holds the scratch area and the sessions; weight files and later extents are buffers of their own.
+// Everything is addressed by device address.
+size_t gpu_max_buffer(void); // largest single allocation, which bounds the scratch area
+int gpu_cores(void);         // the GPU's cores (40 when unknown)
 // Map the n weight files (host mappings) and allocate a zeroed scratch area of the given bytes; returns its device address.
 uint64_t gpu_init(void *const *files, const size_t *sizes, int n, size_t scratch);
-size_t gpu_max_buffer(void); // largest single allocation, which bounds the scratch area
+void *gpu_host(uint64_t a);  // host view of a scratch address (unified memory)
 uint64_t gpu_file(int f);    // device address of weight file f
 void gpu_file_drop(int f);   // weight file f leaves the GPU's memory (the GPU idle): nothing reads it any more
-uint64_t gpu_extent(size_t bytes, void **host); // more resident memory, past the scratch, which every encoder declares
-// the same, declared only by the encoders that reach it (gpu_reach), as Splash's encoders declare only what their
-// dispatches reach (EncoderResidency): a cached state's slot
-uint64_t gpu_extent_reached(size_t bytes, void **host);
-void gpu_reach(uint64_t a); // the current encoder declares the extent holding address a
-int gpu_cores(void); // the GPU's cores, 0 if unknown
-void *gpu_host(uint64_t a);  // host view of a scratch address (unified memory)
-// Run lisa's kernel fn specialized by the GGUF type ty on gx * gy groups of th threads.
-// Dispatches of one submission run in order; bytes is the weight traffic, for the profile.
-void gpu_run(const char *fn, int ty, A a, int gx, int gy, int th, long bytes);
-// Run Splash's kernel fn: function constants fc, buffer i bound at address b[i] (0: none), the parameters par at index pidx
-void gpu_sp(const char *fn, const unsigned *fc, int nfc, const uint64_t *b, int nb, const void *par, int plen, int pidx, int gx, int gy, int gz, int th, long bytes);
-void gpu_begin(void);        // open a submission
-int gpu_submit(void);        // close and queue it; returns a ticket
-// Host work the open submission needs done before it is queued: fn(ctx) runs when it is (gpu_submit, or gpu_release of
-// a held one), after every earlier submission has completed, so that it reads what they wrote; dropped with a held
-// submission that is dropped. ctx must outlive the submission.
-void gpu_precommit(void (*fn)(void *), void *ctx);
-void gpu_idle(void);         // wait for the last submission (the queue runs in order)
-int gpu_last(void);          // the last submission's ticket
-void gpu_span(int ticket, double *start, double *end); // a completed submission's GPU start and end (one of the last eight)
-void gpu_wait(int ticket);   // wait for a queued submission (the last eight are tracked)
-void gpu_pre_after(int ticket); // the open submission's precommit jobs wait for this one, not for the last
-double gpu_time(int ticket); // seconds a finished submission ran on the GPU
+// More resident memory, past the scratch; 0 if the device refuses. Every encoder declares it (every), or only those that
+// reach it (gpu_reach), as Splash's encoders declare only what their dispatches reach (EncoderResidency).
+uint64_t gpu_extent(size_t bytes, void **host, int every);
+void gpu_reach(uint64_t a);
+
+// Run a kernel. key: its name, then its function constants (unsigned, in order), separated by blanks; the pipeline is
+// built at the key's first use. Buffer i is bound at device address b[i]; the parameters (par, plen bytes) go where an
+// address is 0, else after the last. g: the grid in threadgroups and the threads of each. Dispatches of one submission
+// run in order. gpu_indirect, when set, gives the grid of the next dispatch: 3 uints a kernel wrote.
+typedef struct { int x, y, z, th; } Grid;
+void gpu_run(const char *key, const uint64_t *b, int nb, const void *par, size_t plen, Grid g);
+extern uint64_t gpu_indirect;
+
+// Submissions: opened, then closed and queued (its ticket returned), or held and later queued or dropped. The last eight
+// are tracked.
+void gpu_begin(void);
+int gpu_submit(void);
 void gpu_hold(void);         // close the submission without queuing it
 int gpu_release(int run);    // queue the held submission (run: returns its ticket) or drop it; -1 when none is held
-void gpu_report(int steps);  // with gpu_prof: GPU time per kernel and step
-extern int gpu_prof;         // time every dispatch on its own
-extern double gpu_compile_s;  // seconds spent compiling kernel libraries (at their first dispatch)
-extern uint64_t gpu_indirect; // the next dispatch's grid from these 3 uints (a kernel wrote them), its x and y unused
+// Host work the open submission needs done before it is queued: fn(ctx) runs then, once submission `after` (-1: every
+// earlier one) has completed, so that it reads what they wrote; dropped with a held submission that is dropped. ctx must
+// outlive the submission.
+void gpu_precommit(void (*fn)(void *), void *ctx, int after);
+void gpu_wait(int ticket);
+void gpu_idle(void);         // wait for the last submission (the queue runs in order)
+int gpu_last(void);          // the last submission's ticket
+void gpu_span(int ticket, double *start, double *end); // a completed submission's GPU start and end
+double gpu_time(int ticket); // seconds it ran
+void gpu_report(int steps);  // with checks.prof: GPU time per kernel and step
+extern double gpu_compile_s; // seconds spent compiling kernel libraries (at their first dispatch)

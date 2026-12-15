@@ -397,88 +397,73 @@ static int valid(const Schema *s, const char *content, int n, int tok) {
 }
 
 typedef struct { int t; float l; } Cand;
-static int by_logit(const void *a, const void *b) { float x = ((const Cand *)a)->l, y = ((const Cand *)b)->l; return x < y ? 1 : x > y ? -1 : 0; }
+static int by_logit(const void *a, const void *b) { const Cand *x = a, *y = b; return x->l != y->l ? (x->l < y->l ? 1 : -1) : x->t - y->t; }
 
-// The k best tokens by logit, best first (k <= cap).
+// The k best tokens by logit, best first, the earlier token among equals.
 static int topk(const float *lg, int nv, Cand *c, int k) {
     int n = 0;
-    for (int t = 0; t < nv; t++) {
-        float l = lg[t];
-        if (n == k && l <= c[n - 1].l) continue;
+    if (k >= nv) {
+        for (; n < nv; n++) c[n] = (Cand){n, lg[n]};
+        qsort(c, n, sizeof *c, by_logit);
+        return n;
+    }
+    for (int t = 0; t < nv && k; t++) {
+        if (n == k && lg[t] <= c[n - 1].l) continue;
         int i = n < k ? n++ : n - 1;
-        while (i > 0 && c[i - 1].l < l) { c[i] = c[i - 1]; i--; }
-        c[i] = (Cand){t, l};
+        for (; i > 0 && c[i - 1].l < lg[t]; i--) c[i] = c[i - 1];
+        c[i] = (Cand){t, lg[t]};
     }
     return n;
 }
+// The sum of exp((logit - best) * inv) over the vocabulary; in float, so that it vectorizes
+static float mass(const float *lg, int nv, float best, float inv) { float z = 0; for (int t = 0; t < nv; t++) z += expf((lg[t] - best) * inv); return z; }
 
 int choose(const float *lg, int nv, Sampling *sp, const Schema *s, const char *content, int n) {
-    static Cand *c;
-    if (!c) c = malloc(sizeof(Cand) * nv);
-    if (sp->temperature <= 0) { // greedy: the best valid token
-        if (!s) { int b = 0; for (int t = 1; t < nv; t++) if (lg[t] > lg[b]) b = t; return b; }
-        int k = topk(lg, nv, c, 64);
-        for (int i = 0; i < k; i++) if (valid(s, content, n, c[i].t)) return c[i].t;
-        // rare: every likely token breaks the schema. All tokens, best first.
-        int m = 0;
-        for (int t = 0; t < nv; t++) c[m++] = (Cand){t, lg[t]};
-        qsort(c, m, sizeof *c, by_logit);
-        for (int i = 0; i < m; i++) if (valid(s, content, n, c[i].t)) return c[i].t;
-        return -1;
-    }
-    // sampled: softmax at the temperature, then top_k, min_p and top_p (over what top_k kept, renormalized; without
-    // top_k, over the whole vocabulary), over the best tokens only: k grows until the cuts fall inside them
-    float inv = 1 / sp->temperature, mx = lg[0];
-    for (int t = 1; t < nv; t++) if (lg[t] > mx) mx = lg[t];
-    int topp = sp->top_p > 0 && sp->top_p < 1, m;
-    double z = 0;
-    if (sp->top_k > 0) m = topk(lg, nv, c, sp->top_k < nv ? sp->top_k : nv);
-    else {
-        float zf = 0;
-        for (int t = 0; t < nv; t++) zf += expf((lg[t] - mx) * inv);
-        z = zf;
-        if (!topp && sp->min_p <= 0) { // no cut: the whole vocabulary, in token order; a refused draw is drawn again
+    static Cand *c; static double *pr;
+    if (!c) c = malloc(sizeof *c * nv), pr = malloc(sizeof *pr * nv);
+    if (sp->temperature > 0) {
+        // softmax at the temperature, then top_k, min_p and top_p (over what top_k kept, renormalized; without top_k, over
+        // the whole vocabulary), over the best tokens only: k grows until the cuts fall inside them
+        const int topp = sp->top_p < 1, cut = topp || sp->min_p > 0, most = sp->top_k > 0 ? sp->top_k : 0;
+        const float inv = 1 / sp->temperature;
+        double z = 0, sum, acc;
+        int m, keep;
+        topk(lg, nv, c, 1);
+        const float best = c->l;
+        if (!most) z = mass(lg, nv, best, inv);
+        if (!most && !cut) { // the whole vocabulary, in token order; a refused draw is drawn again
             for (int tries = 0; tries < 16; tries++) {
-                float acc = 0, want = (float)(unif(&sp->rng) * zf);
+                float at = 0, want = (float)(unif(&sp->rng) * z);
                 int t = 0;
-                for (; t < nv - 1 && (acc += expf((lg[t] - mx) * inv)) < want; t++) {}
+                for (; t < nv - 1 && (at += expf((lg[t] - best) * inv)) < want; t++) {}
                 if (!s || valid(s, content, n, t)) return t;
             }
-            Sampling g = {0};
-            return choose(lg, nv, &g, s, content, n); // what is valid is unlikely: the best of it
+        } else {
+            for (int k = most ? most : 64;; k *= 4) {
+                m = topk(lg, nv, c, k); sum = 0;
+                for (int i = 0; i < m; i++) sum += pr[i] = expf((c[i].l - best) * inv);
+                if (most || m < k || pr[m - 1] < sp->min_p || (topp && sum / z >= sp->top_p)) break;
+            }
+            if (most) z = sum;
+            for (keep = 0, acc = 0; keep < m && !(keep && pr[keep] < sp->min_p) && !(topp && acc >= sp->top_p); keep++) acc += pr[keep] / z;
+            for (;;) { // draw; a token the schema refuses leaves the draw, and the rest is renormalized
+                int i = 0;
+                sum = 0;
+                for (int j = 0; j < keep; j++) sum += pr[j];
+                if (sum <= 0) break;
+                for (double u = unif(&sp->rng) * sum; i < keep - 1 && (u -= pr[i]) > 0; i++) {}
+                if (!s || valid(s, content, n, c[i].t)) return c[i].t;
+                pr[i] = 0;
+            }
         }
-        for (int k = 64;; k *= 4) {
-            m = topk(lg, nv, c, k < nv ? k : nv);
-            if (m < k) break;
-            double cum = 0;
-            for (int i = 0; topp && i < m; i++) cum += expf((c[i].l - mx) * inv) / z;
-            if (!((topp && cum < sp->top_p) || (sp->min_p > 0 && expf((c[m - 1].l - mx) * inv) >= sp->min_p))) break;
-        }
     }
-    double *pr = malloc(sizeof(double) * m), tot = 0;
-    for (int i = 0; i < m; i++) tot += pr[i] = expf((c[i].l - mx) * inv);
-    if (z <= 0) z = tot;
-    int keep = m;
-    double acc = 0;
-    for (int i = 0; i < m; i++) {
-        if (i && sp->min_p > 0 && pr[i] < sp->min_p * pr[0]) { keep = i; break; }
-        acc += pr[i] / z;
-        if (topp && acc >= sp->top_p) { keep = i + 1; break; }
+    // greedy, or nothing sampled is valid: the best valid token; rarely every likely token breaks the schema
+    for (int k = s ? 64 : 1, from = 0;; k = nv) {
+        const int m = topk(lg, nv, c, k);
+        for (int i = from; i < m; i++) if (!s || valid(s, content, n, c[i].t)) return c[i].t;
+        if (m == nv) return -1;
+        from = m;
     }
-    if (keep < 1) keep = 1;
-    for (;;) { // draw; a token the schema refuses leaves the draw, and the rest is renormalized
-        double tot = 0;
-        for (int i = 0; i < keep; i++) tot += pr[i];
-        if (tot <= 0) break;
-        double u = unif(&sp->rng) * tot;
-        int i = 0;
-        for (; i < keep - 1 && (u -= pr[i]) > 0; i++) {}
-        if (!s || valid(s, content, n, c[i].t)) { int t = c[i].t; free(pr); return t; }
-        pr[i] = 0;
-    }
-    free(pr);
-    Sampling g = {0};
-    return choose(lg, nv, &g, s, content, n); // nothing sampled is valid: the best valid token
 }
 
 static void piece_json(Buf *b, int tok) {
@@ -490,16 +475,13 @@ static void piece_json(Buf *b, int tok) {
 }
 
 void logprob_entry(Buf *b, const float *lg, int nv, int tok, int top) {
-    float mx = lg[0];
-    for (int t = 1; t < nv; t++) if (lg[t] > mx) mx = lg[t];
-    float z = 0; // in float: the sum vectorizes, and logprobs print 6 decimals
-    for (int t = 0; t < nv; t++) z += expf(lg[t] - mx);
-    double lse = mx + log(z);
+    Cand c[20];
+    topk(lg, nv, c, 1);
+    const double lse = c->l + log(mass(lg, nv, c->l, 1));
     bputs(b, "{");
     piece_json(b, tok);
     bprintf(b, ",\"logprob\":%.6f,\"top_logprobs\":[", lg[tok] - lse);
-    Cand c[20];
-    int k = topk(lg, nv, c, top > 20 ? 20 : top);
+    const int k = topk(lg, nv, c, top > 20 ? 20 : top);
     for (int i = 0; i < k; i++) {
         bputs(b, i ? ",{" : "{");
         piece_json(b, c[i].t);

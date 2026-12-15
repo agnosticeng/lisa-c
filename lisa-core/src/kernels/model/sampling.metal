@@ -1,4 +1,5 @@
 // lisa-core Metal kernels: the pick of each row of a head, greedy or by its session's sampler.
+#include "kernels/common/prelude.h"
 #pragma METAL fp math_mode(relaxed)
 
 // Greedy pick of each row among its first i0 logits. Grid rows, 1024 threads. p0 logits [rows], stride i3; p1 destination [rows], or with i1 the

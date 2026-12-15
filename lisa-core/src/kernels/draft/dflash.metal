@@ -1,6 +1,7 @@
 // lisa-core: DFlash2 draft kernels (a block-diffusion drafter of 5 layers over the target's hidden rows, such as
 // incoai/Qwen4-35B-A3B-DFlash2), after Splash's draft.metal and sampling.metal (see NOTICE). The draft runs on a block
 // of 8 rows, the anchor (the session's pending pick) and 7 mask rows, at the positions the target verifies them at.
+#include "kernels/common/prelude.h"
 #pragma METAL fp math_mode(relaxed)
 
 // A session's draft ring: for each layer and key head, the keys and values (bf16, Splash's DFlashDraft rings) of the last 2048 context positions,

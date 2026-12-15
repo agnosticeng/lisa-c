@@ -1,5 +1,6 @@
 // lisa-core: the DFlash2 draft's verify tree: its candidates, the tree grown from them, the rows it takes and the walk the
 // target's picks make down it, after Splash's sampling.metal (see NOTICE).
+#include "kernels/common/prelude.h"
 #pragma METAL fp math_mode(relaxed)
 
 // Each draft row's 16 most likely tokens over the first i0 columns of its logits row (p0, rows i1 apart), best first
@@ -63,44 +64,10 @@ kernel void dtop16r(constant A &a [[buffer(0)]], uint t [[threadgroup_position_i
     if (ln == 0) P(float, 3)[t] = M + log(s);
 }
 
-// The draft's greedy chain (Splash's draft selector, one child a row): from the anchor, each of the 7 positions takes
-// its candidate of the highest logit plus edge, the edge from the token before being the selector's product of that
-// token's predecessor code, the position's selector row and the candidate's successor code. p0 candidates, p1 their
-// logits [7][16], p2 selector rows [7][256], p3 predecessor codes, p4 successor codes (bf16 [vocabulary][256]), p5
-// tokens: the chain into the positions after ROW(0); p6 log-sum-exp of each position's logits, p7 each proposal's
-// draft probability (its logit's softmax over the vocabulary). One threadgroup of 256.
-kernel void dchain(constant A &a [[buffer(0)]], ushort ti [[thread_index_in_threadgroup]],
-                   ushort sg [[simdgroup_index_in_threadgroup]], ushort ln [[thread_index_in_simdgroup]]) {
-    threadgroup float sc[16]; threadgroup int prev;
-    device int *tk = SES(a.p[5], int, 0);
-    const int p0 = ROW(0).y;
-    if (ti == 0) prev = tk[p0];
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (int p = 0; p < 7; p++) {
-        device const bfloat *pc = P(const bfloat, 3) + (long)prev * 256;
-        device const float *hs = P(const float, 2) + p * 256;
-        for (int j = sg; j < 16; j += 8) {
-            device const bfloat *cc = P(const bfloat, 4) + (long)P(const int, 0)[p * 16 + j] * 256;
-            float s = 0;
-            for (int d = ln; d < 256; d += 32) s += (float)pc[d] * bf(hs[d]) * (float)cc[d];
-            s = simd_sum(s);
-            if (ln == 0) sc[j] = P(const float, 1)[p * 16 + j] + s;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (ti == 0) {
-            int b = 0;
-            for (int j = 1; j < 16; j++) if (sc[j] > sc[b]) b = j;
-            prev = P(const int, 0)[p * 16 + b];
-            tk[p0 + 1 + p] = prev;
-            P(float, 7)[p] = exp(P(const float, 1)[p * 16 + b] - P(const float, 6)[p]);
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-}
-
 // The draft tree's scores (Splash's draft_select_tree reads the same): of each position's 16 candidates after each
 // candidate of the position before (after the anchor at the first), the candidate's logit plus the edge from that
-// parent (as dchain's). p0 candidates, p1 their logits [7][16], p2 selector rows [7][256], p3 predecessor codes, p4
+// parent: the selector's product of the parent's predecessor code, the position's selector row and the candidate's
+// successor code. p0 candidates, p1 their logits [7][16], p2 selector rows [7][256], p3 predecessor codes, p4
 // successor codes, p5 tokens (the anchor at ROW(0)), p6 out [7][16 parents][16]. Grid (16, 7), 256 threads.
 kernel void dedge(constant A &a [[buffer(0)]], uint2 tg [[threadgroup_position_in_grid]],
                   ushort sg [[simdgroup_index_in_threadgroup]], ushort ln [[thread_index_in_simdgroup]]) {

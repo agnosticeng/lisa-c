@@ -46,7 +46,7 @@ extern double t_tool;
 extern double last_ctrlc;
 extern double last_tps;
 extern long tok_start;
-extern UiSetup S;
+extern UiSetup session_info;
 extern const Call *run_call;
 extern Buf run_head;
 extern long commits;               // writes to the scrollback so far (commit)

@@ -1,4 +1,5 @@
 // lisa-core Metal kernels: the weights' images the decode and prompt tiles read, and rows in bf16.
+#include "kernels/common/prelude.h"
 #pragma METAL fp math_mode(safe)
 
 // Splash's GGUF image (runtime/metal/abi/QuantFormat.h, MDGG0001): a [R, K] weight of G = K / 32 groups a row in tiles of
@@ -79,3 +80,6 @@ kernel void tobf(constant A &a [[buffer(0)]], uint t [[threadgroup_position_in_g
     device const float4 *x = (device const float4 *)(P(const float, 0) + (long)t * a.i[1]);
     for (int k = ti; k < K4; k += 256) o[k] = (int)t < a.i[2] ? bfloat4(x[k]) : bfloat4(0);
 }
+
+// One word written: the GPU operation that applies a lapsed residency set's end (metal.m, res_beat).
+kernel void rkick(device uint *b [[buffer(0)]]) { b[0] = 0; }

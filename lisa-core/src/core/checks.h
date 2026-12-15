@@ -1,7 +1,9 @@
-// lisa-core: the engine's check switches, read from the environment once (lisa_load).
+// lisa-core: the engine's check switches, for work on the engine itself. Only a checks build has them (make CHECKS=1),
+// which reads them from the environment once (lisa_load); elsewhere they are constant zeros and their code compiles away.
 #pragma once
 
-extern struct Checks {
+struct Checks {
+    int prof;           // LISA_PROF: every dispatch timed on its own; the time per kernel
     int stat;           // LISA_DSTAT: a run's draft statistics, at exit
     int step;           // LISA_DSTEP: a line a cycle: its rows, expected and kept tokens, times (Splash's --step-log)
     int span;           // LISA_DSPAN: where the GPU idles between a cycle's commands
@@ -11,5 +13,11 @@ extern struct Checks {
     const char *dlist;  // LISA_DLIST=FILE: every dispatch in order (Splash's --dispatch-list)
     const char *vlog;   // LISA_VLOG=FILE: every kept verify row's logits
     const char *force;  // LISA_FORCE=FILE: the token ids the walks follow, in place of the target's picks
-} checks;
+};
+#ifdef LISA_CHECKS
+extern struct Checks checks;
 void checks_read(void);
+#else
+static const struct Checks checks;
+static inline void checks_read(void) {}
+#endif

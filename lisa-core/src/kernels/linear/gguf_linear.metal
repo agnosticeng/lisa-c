@@ -6,7 +6,7 @@
 // Activations bf16 [rows][K]; weights staged as fp16 in threadgroup memory; fp32 accumulation; bf16 output.
 // Keep the source order of float operations, which Metal's default fast math lets the compiler reassociate. Set
 // before the includes, so it also holds for the shared format and reduction code compiled here.
-#pragma clang fp reassociate(off)
+#include "kernels/common/source_order.h"
 #include "kernels/common/gguf_segments.h"
 #include "kernels/common/gguf_staged_tile.h"
 

@@ -35,7 +35,7 @@ double t_tool;
 double last_ctrlc;
 double last_tps;
 long tok_start = -1;
-UiSetup S;
+UiSetup session_info;
 const Call *run_call;
 Buf run_head;
 double pf_rate;
@@ -138,8 +138,8 @@ void ui_end(void) { restore(); tty = 0; inited = 0; } // back to the terminal's 
 
 static char *dup0(const char *s) { return s ? xstrdup(s) : NULL; }
 void ui_setup(const UiSetup *s) {
-    S = *s;
-    S.model = dup0(s->model); S.cwd = dup0(s->cwd); S.where = dup0(s->where); S.wd = dup0(s->wd);
+    session_info = *s;
+    session_info.model = dup0(s->model); session_info.cwd = dup0(s->cwd); session_info.where = dup0(s->where); session_info.wd = dup0(s->wd);
 }
 
 // The transcript: lines (with escapes), the last one open until a newline ends it; and the screen rows each takes

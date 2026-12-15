@@ -1,6 +1,6 @@
 // GGUF MoE experts on the staged decode tile (kernels/common/gguf_staged_tile.h).
 // Modified for lisa: trimmed to the kernels lisa dispatches (see NOTICE).
-#pragma clang fp reassociate(off)
+#include "kernels/common/source_order.h"
 #include "kernels/common/moe_gguf_expert_tile.h"
 #include "kernels/common/split_reduce.h"
 

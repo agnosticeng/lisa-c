@@ -1,7 +1,9 @@
 # Builds lisa on a published release (or by hand) and attaches the artifacts to the release:
-#   lisa-sdk-<tag>-macos-arm64.tar.gz  liblisa.a, include/lisa.h, LICENSE and NOTICE (for an app linking the engine)
-#   lisa-cli-<tag>-macos-arm64.tar.gz  the lisa command (code, serve, run), LICENSE and NOTICE
-#   SHA256SUMS                         the archives' checksums
+#   lisa-cli-<tag>-macos-arm64.tar.gz     the lisa command (code, serve, run), LICENSE and NOTICE
+#   lisa-engine-<tag>-macos-arm64.tar.gz  liblisa.dylib and its interface lisa.h, LICENSE and NOTICE (for an app that
+#                                         loads the engine at run time)
+#   SHA256SUMS                            the archives' checksums
+# Published archives are never replaced: apps pin their version and checksum.
 # The kernels compile at run time from sources embedded in the library, so the build needs the macOS 26 SDK (Metal 4,
 # MTLLanguageVersion4_0) but no GPU; `make test` runs against the stub engine, with no model.
 name: release
@@ -34,22 +36,18 @@ jobs:
       - name: Toolchain
         run: xcodebuild -version && xcrun -sdk macosx --show-sdk-version
       - name: Build
-        run: make -j"$(sysctl -n hw.ncpu)"
+        run: make -j"$(sysctl -n hw.ncpu)" && make -C lisa-core lib
       - name: Test
         run: make test
       - name: Package
         run: |
-          sdk="lisa-sdk-$TAG-macos-arm64" cli="lisa-cli-$TAG-macos-arm64"
-          mkdir -p "dist/$sdk/lib" "dist/$sdk/include" "dist/$cli"
-          cp lisa-core/build/liblisa.a "dist/$sdk/lib/"
-          cp lisa-core/include/lisa.h "dist/$sdk/include/"
-          cp build/lisa "dist/$cli/"
-          for d in "dist/$sdk" "dist/$cli"; do
-            cp LICENSE NOTICE "$d/"
-          done
+          cli="lisa-cli-$TAG-macos-arm64" engine="lisa-engine-$TAG-macos-arm64"
+          mkdir -p "dist/$cli" "dist/$engine"
+          cp build/lisa LICENSE NOTICE "dist/$cli/"
+          cp lisa-core/build/liblisa.dylib lisa-core/include/lisa.h LICENSE NOTICE "dist/$engine/"
           cd dist
-          tar -czf "$sdk.tar.gz" "$sdk"
           tar -czf "$cli.tar.gz" "$cli"
-          shasum -a 256 "$sdk.tar.gz" "$cli.tar.gz" > SHA256SUMS
+          tar -czf "$engine.tar.gz" "$engine"
+          shasum -a 256 "$cli.tar.gz" "$engine.tar.gz" > SHA256SUMS
       - name: Upload
-        run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber --repo agnosticeng/lisa-c
+        run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --repo agnosticeng/lisa-c

@@ -54,14 +54,13 @@ static int parse(int argc, char **argv, lisa_config *cfg, const char **host, int
         else if (!strcmp(a, "--port") && v) *port = atoi(argv[++i]);
         else if (!strcmp(a, "--ctx") && v) cfg->ctx = atoi(argv[++i]);
         else if (!strcmp(a, "--sessions") && v) cfg->sessions = atoi(argv[++i]);
-        else if (!strcmp(a, "--kv") && v) { const char *f = argv[++i]; cfg->kv = !strcmp(f, "f16") ? 16 : !strcmp(f, "q8") ? 8 : !strcmp(f, "q4") ? 4 : -1; }
         else if (!strcmp(a, "--name") && v) model_id = argv[++i];
         else if (!strcmp(a, "--draft") && v) cfg->draft = argv[++i];
         else if (!strcmp(a, "--disk-cache") && v) disk_max = (long)(atof(argv[++i]) * (1 << 30));
         else if (!strcmp(a, "--disk-cache-dir") && v) snprintf(disk_dir, sizeof disk_dir, "%s", argv[++i]);
         else if (!strcmp(a, "--cache-memory") && v) mem_max = (long)(atof(argv[++i]) * (1 << 30));
         else {
-            fputs("usage: lisa serve [-m model] [--host addr] [--port n] [--ctx tokens] [--sessions n] [--kv f16|q8|q4] [--name id]\n"
+            fputs("usage: lisa serve [-m model] [--host addr] [--port n] [--ctx tokens] [--sessions n] [--name id]\n"
                   "                  [--draft dflash2] [--cache-memory GiB] [--disk-cache GiB] [--disk-cache-dir dir]\n"
                   "  OpenAI-compatible: POST /v1/chat/completions, GET /v1/models, GET /health\n"
                   "  --sessions        engine sessions: requests that run at once (default 8)\n"

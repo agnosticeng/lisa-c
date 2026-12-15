@@ -1,154 +1,122 @@
-// lisa-core: a block's parts on Splash's kernels: hyper mixes, float projections, the experts.
+// lisa-core: a block on Splash's kernels: hyper mixes, float projections, the experts.
 #include "model.h"
 
-// Splash's decode step (T <= QD rows): its kernels (kernels/), in the order Qwen4ExpTarget encodes a decode or verify
-// step: bf16 activations; the hyper norm of a block's input combines the block output before it (a deferred combine,
-// sp_brb); its projections (gguf_column / gguf_matrix by rows), routing, grouping, expert passes and combine. Its params:
-typedef struct { uint32_t rows, hidden, streams, rank, inject; } SpHyper;                         // HyperConnectionParams
-typedef struct { uint32_t rows, input_size, output_size[2], out_stride[2], out_offset[2]; } SpFloat; // GgufFloatParams
-typedef struct { uint32_t rows, input_size, experts, top_k; } SpRoute;                            // MoeRouteParams
-typedef struct { uint32_t rows, top_k, tile_rows, experts, gate_up_columns, down_columns, streamed, lanes, chained; } SpGroup; // MoeGroupParams
-typedef struct { uint32_t input_size, output_size, experts, gate_routed, gate_shared, up_routed, up_shared, floor_slots, chunk_slots, tiles, input_rows, routes_per_row; } SpGateUp; // MoeGgufGateUpParams
-typedef struct { uint32_t input_size, output_size, experts, routed, shared, floor_slots, chunk_slots, tiles; } SpDown; // MoeGgufExpertParams
-typedef struct { uint32_t rows, hidden, routes_per_row; } SpCombine;                              // MoeCombineParams
-int spb; // a block output in G.brb not yet added into the streams (by G.hw, the injection weights of its mix)
-void sp(const char *fn, const uint64_t *b, int nb, const void *p, int plen, int gx, int gy, int th) { gpu_sp(fn, 0, 0, b, nb, p, plen, nb, gx, gy, 1, th, 0); }
-// the pending block output into the streams (hyper_connection_combine)
-void sp_flush(uint64_t res, int T) {
-    if (!spb) return;
-    const SpHyper p = {T, D, 4, 256, 0};
-    const uint64_t b[3] = {res, G.brb, G.hw};
-    sp("hyper_connection_combine", b, 3, &p, sizeof p, T, D / 256, 256);
-    spb = 0;
+// Splash's order (Qwen4ExpTarget's decode, verify and prefill steps): bf16 activations; the hyper norm of a block's
+// input combines the block output before it, which stays pending in G.brb until then, with G.hw, its mix's injection
+// weights.
+static int pending;
+typedef struct { uint32_t rows, hidden, streams, rank, inject; } Hyper;
+void mix_flush(uint64_t res, int T) { // the pending output into the streams
+    if (!pending) return;
+    const Hyper p = {T, D, 4, 256, 0};
+    SP("hyper_connection_combine", GRID(T, D / 256, 1, 256), p, res, G.brb, G.hw);
+    pending = 0;
 }
-// the hyper mix into G.mixb (Qwen4ExpTarget::addMix): the norm (combining the pending block output; at most 64
-// rows a threadgroup per stream of one or two rows, the rest on the loaded one), the low
-// rank, then the up projection's mix (gguf_*_u). Up to 64 rows the low step runs in the down projection's epilogue
-// (gguf_*_l, takesHyperLow); past them, on the prefill tile, it runs apart (hyper_connection_low) between the plain
-// down projection and gguf_prefill_u.
-void sp_mix(uint64_t res, Ten *nw, Ten *down, Ten *up, int T, int head) {
-    if (!head && !down->inj) die("a hyper mix without its injection weights: type %d, %lld x %lld", down->ty, (long long)down->ne[0], (long long)down->ne[1]);
-    const SpHyper p = {T, D, 4, 256, !head};
-    const uint64_t b[6] = {res, ga(nw), head ? ga(nw) : down->inj, G.nrm, G.hw, G.brb};
-    char fn[64];
+// The hyper mix of the streams into G.mixb (Qwen4ExpTarget::addMix): the norm, the low rank, then the up projection's
+// mix. Up to 64 rows the low step runs in the down projection's epilogue (takesHyperLow); past them, on the prefill
+// tile, it runs apart.
+void mix(uint64_t res, const Ten *norm, const Ten *down, const Ten *up, int T, int head) {
+    const Hyper p = {T, D, 4, 256, !head};
+    const uint64_t inject = head ? ga(norm) : down->inj;
+    const char *first = pending ? "combine_" : "";
     if (T <= 64) { // a threadgroup a stream of one row, or of two past four a core (HyperConnection::normGroupRows)
-        const int cores = gpu_cores() ? gpu_cores() : 40, g = T * 4 <= 4 * cores ? 1 : 2;
-        snprintf(fn, sizeof fn, "hyper_connection_%snorm_streams%d_2048", spb ? "combine_" : "", g);
-        const uint64_t bs[8] = {b[0], b[1], b[2], b[3], b[4], b[5], head ? b[1] : G.hpart, head ? b[1] : G.hcnt};
-        sp(fn, bs, 8, &p, sizeof p, 4, (T + g - 1) / g, 256);
-    } else {
-        snprintf(fn, sizeof fn, "hyper_connection_%snorm_loaded_2048", spb ? "combine_" : "");
-        sp(fn, b, 6, &p, sizeof p, T, 1, 256);
-    }
-    spb = 0;
-    Ten lo = *down; lo.ne[1] = 256;
-    if (T > 64 && !sp_step) {
-        sp_proj('a', &lo, T, G.nrm, G.low, 0, 256, 0, 1);
-        const SpHyper lp = {T, D, 4, 256, 0};
-        const uint64_t lb[1] = {G.low};
-        sp("hyper_connection_low", lb, 1, &lp, sizeof lp, T, 1, 256); // rows x 256 values, a thread each
-    } else sp_proj('l', &lo, T, G.nrm, G.low, 0, 256, 0, 0);
-    sp_proj('u', up, T, G.low, G.mixb, G.nrm, 0, 0, 0);
+        const int g = T <= gpu_cores() ? 1 : 2;
+        SP(key("hyper_connection_%snorm_streams%d_2048", first, g), GRID(4, (T + g - 1) / g, 1, 256), p, res, ga(norm), inject, G.nrm, G.hw, G.brb,
+           head ? ga(norm) : G.hpart, head ? ga(norm) : G.hcnt);
+    } else SP(key("hyper_connection_%snorm_loaded_2048", first), GRID(T, 1, 1, 256), p, res, ga(norm), inject, G.nrm, G.hw, G.brb);
+    pending = 0;
+    Ten low = *down; low.ne[1] = 256; // its rows past them are the injection weights
+    const int apart = T > 64 && !decoding;
+    proj(apart ? 'a' : 'l', &low, T, G.nrm, G.low, 0, 256, 0);
+    if (apart) { const Hyper q = {T, D, 4, 256, 0}; SP("hyper_connection_low", GRID(T, 1, 1, 256), q, G.low); }
+    proj('u', up, T, G.low, G.mixb, G.nrm, 0, 0);
 }
-// BF16 or F32 projections of the mix's bf16 rows G.mixb on Splash's float tile (LinearGguf.cpp addGgufFloat), the
-// router's and the indexer's: two of one format and tile in one dispatch. The neural accelerator tile
-// (gguf_float_na_*: 32 columns of 64 rows, 128 threads) where selectFloatTile takes it, from 16 rows and a grid of
-// 2 tiles a core in half tiles per core (Apple10: BF16 3, F32 4), else the simdgroup tile (gguf_float_*: 8 columns of 32
-// rows, 256 threads).
-static int sp_na(int T, int N, int wf32) {
-    const int cores = gpu_cores() ? gpu_cores() : 40;
-    return T >= 16 && 2L * ((T + 63) / 64) * ((N + 31) / 32) >= (long)(wf32 ? 4 : 3) * cores;
+
+// One or two BF16 or F32 projections (w, N outputs, to y) of the mix G.mixb on Splash's float tile (LinearGguf.cpp
+// addGgufFloat), in one dispatch when they take the same tile: the neural accelerator's (gguf_float_na_*: 32 columns of
+// 64 rows) from 16 rows and a grid of selectFloatTile's half tiles a core (Apple10: BF16 3, F32 4), else the
+// simdgroup's (gguf_float_*: 8 columns of 32 rows).
+void float_proj(int n, const uint64_t *w, int f32, const int *N, const uint64_t *y, int T, int to_f32) {
+    int na[2];
+    for (int i = 0; i < 2; i++) na[i] = T >= 16 && 2 * ((T + 63) / 64) * ((N[i < n ? i : 0] + 31) / 32) >= (f32 ? 4 : 3) * gpu_cores();
+    if (na[0] != na[1]) { for (int i = 0; i < 2; i++) float_proj(1, w + i, f32, N + i, y + i, T, to_f32); return; }
+    const int cols = na[0] ? 32 : 8, rows = na[0] ? 64 : 32, last = n - 1;
+    const struct { uint32_t rows, input_size, output_size[2], out_stride[2], out_offset[2]; } p = {T, D, {N[0], last ? N[1] : 0}, {N[0], N[last]}, {0, 0}};
+    SP(key("gguf_float_%s%s_%s", na[0] ? "na_" : "", f32 ? "f32" : "bf16", to_f32 ? "f32" : "bf16"),
+       GRID((N[0] + cols - 1) / cols + (last ? (N[1] + cols - 1) / cols : 0), (T + rows - 1) / rows, 1, na[0] ? 128 : 256), p, G.mixb, w[0], y[0], w[last], y[last]);
 }
-void sp_float2(int n, const uint64_t *w, int wf32, const int *N, const uint64_t *y, int T, int of32) {
-    if (n == 2 && sp_na(T, N[0], wf32) != sp_na(T, N[1], wf32)) { sp_float2(1, w, wf32, N, y, T, of32); sp_float2(1, w + 1, wf32, N + 1, y + 1, T, of32); return; }
-    const int na = sp_na(T, N[0], wf32), cols = na ? 32 : 8, last = n - 1;
-    const SpFloat p = {T, D, {N[0], n > 1 ? N[1] : 0}, {N[0], N[last]}, {0, 0}};
-    const uint64_t b[5] = {G.mixb, w[0], y[0], w[last], y[last]};
-    int tiles = 0; for (int i = 0; i < n; i++) tiles += (N[i] + cols - 1) / cols;
-    char fn[48]; snprintf(fn, sizeof fn, "gguf_float_%s%s_%s", na ? "na_" : "", wf32 ? "f32" : "bf16", of32 ? "f32" : "bf16");
-    sp(fn, b, 5, &p, sizeof p, tiles, (T + (na ? 63 : 31)) / (na ? 64 : 32), na ? 128 : 256);
+
+// The routed experts and the shared slice of the mix G.mixb into G.brb (ops/MoE.cpp addRouting, addRouted).
+// An 8-row pass splits its inputs in two by Splash's MoePartitionLaw (selectMoe): its tiles a core, the step's distinct
+// experts and the shared slice's times the pass's column tiles, below 6 threadgroups a core or in 1 to 12 waves of the
+// Apple10 staged tile's 10 (from 2 on the Pros, 16 to 31 cores).
+static int halves(int T, int columns) {
+    const int cores = gpu_cores();
+    const double a_core = columns * (256.0 * (1.0 - pow(1.0 - 8.0 / 256.0, T)) + (T + 7) / 8) / cores;
+    return a_core < 6 || (a_core > (cores >= 16 && cores < 32 ? 20 : 10) && a_core <= 120);
 }
-void sp_float(uint64_t w, int wf32, int K, int N, int T, uint64_t y, int of32) {
-    (void)K;
-    sp_float2(1, &w, wf32, &N, &y, T, of32);
-}
-static void sp_sort(unsigned *f, int n) { // a pass's formats: each once, ascending, the last repeated (Splash's passFormats)
-    for (int i = 1; i < n; i++) for (int j = i; j > 0 && f[j] < f[j - 1]; j--) { unsigned t = f[j]; f[j] = f[j - 1]; f[j - 1] = t; }
-    int d = 1; for (int i = 1; i < n; i++) if (f[i] != f[d - 1]) f[d++] = f[i];
-    for (int i = d; i < n; i++) f[i] = f[d - 1];
-}
-// the routed experts and the shared slice (ops/MoE.cpp addRouting, addRouted of a narrow step) into G.brb
-void sp_moe(Layer *L, int T) {
-    const int f32r = !L->gib;
-    sp_float(f32r ? ga(L->gi) : L->gib, f32r, D, 256, T, G.sco, 1);
-    const SpRoute rp = {T, D, 256, 8};
-    const uint64_t rb[5] = {G.sco, G.mixb, ga(L->gsi), G.msel, G.rwt};
-    sp("moe_route_select_f32", rb, 5, &rp, sizeof rp, T, 1, 256);
-    // the expert tiles' rows (Splash's MoE plan on this GPU, selectMoe): a decode step's 16 past 8 rows up to its
-    // narrow rows, else 8 where its routes are at most the experts, else 32 (kThirtyTwoRowMoe: no 64-row tiles but on
-    // the Pros); a narrow step reads its rows in place, a wider one's are gathered by route (addGather); a prompt chunk
-    // groups without lanes (moe_group_routes)
-    const int prompt = !sp_step, narrow = T <= 16, tr = !prompt && T > 8 && narrow ? 16 : T * 8 <= 256 ? 8 : 32;
-    // a decode step of at most 64 rows runs both passes in one dispatch (selectMoe's chainedPasses: the 16- and 32-row
-    // tiles, the 8-row ones up to 32 rows), the down threadgroups starting beside the gate/up pass's last ones
-    const int chain = !prompt && T <= 64;
-    // a tree verify routes the rows its lanes' trees took alone: a row past them, which nothing reads, costs no expert
-    const int trees = !prompt && q4_tree, lanes = trees ? vn : 1;
-    const SpGroup gp = {T, 8, tr, 256, 512 / 32, D / 64, 0, prompt ? 0 : lanes, chain};
+static void moe(const Layer *L, int T) {
+    const int f32 = !L->gib, N = 256, prompt = !decoding, narrow = T <= 16;
+    const uint64_t router = f32 ? ga(L->gi) : L->gib;
+    float_proj(1, &router, f32, &N, &G.sco, T, 1);
+    const struct { uint32_t rows, input_size, experts, top_k; } route = {T, D, 256, 8};
+    SP("moe_route_select_f32", GRID(T, 1, 1, 256), route, G.sco, G.mixb, ga(L->gsi), G.msel, G.rwt);
+    // The expert tiles' rows (selectMoe): a decode step's 16 past 8 rows up to its narrow rows, else 8 where its routes
+    // are at most the experts, else 32; a narrow step reads its rows in place, a wider one's are gathered by route
+    // (addGather). A decode step of at most 64 rows runs both passes in one dispatch (chainedPasses), the down
+    // threadgroups starting beside the gate/up pass's last ones. A tree verify routes the rows its lanes' trees took
+    // alone: a row past them, which nothing reads, costs no expert.
+    const int rows = !prompt && T > 8 && narrow ? 16 : T * 8 <= 256 ? 8 : 32, chain = !prompt && T <= 64, trees = !prompt && q4_tree;
+    const struct { uint32_t rows, top_k, tile_rows, experts, gate_up_columns, down_columns, streamed, lanes, chained; } group =
+        {T, 8, rows, 256, 512 / 32, D / 64, 0, prompt ? 0 : trees ? ver.n : 1, chain};
     const uint64_t gb[8] = {G.msel, G.tdesc, G.tcnt, G.grt, G.rrow, G.slots, G.eslot, trees ? G.vlrows : G.lrows + (uint64_t)T * 8};
-    sp(prompt ? "moe_group_routes" : "moe_group_routes_verified", gb, prompt ? 7 : 8, &gp, sizeof gp, 1, 1, 256);
-    const int tiles = (T * 8 / tr + 256 < T * 8 ? T * 8 / tr + 256 : T * 8) + (T + tr - 1) / tr; // moeMaximumTiles
+    gpu_run(prompt ? "moe_group_routes" : "moe_group_routes_verified", gb, prompt ? 7 : 8, &group, sizeof group, GRID(1, 1, 1, 256));
     if (!narrow) {
-        const struct { uint32_t hidden, routes_per_row; } gp2 = {D, 9}; // MoeGatherParams
-        const uint64_t g2[5] = {G.mixb, G.grt, G.tdesc, G.tcnt, G.xs};
-        sp("moe_gather_rows", g2, 5, &gp2, sizeof gp2, tiles, D / 256, 256);
+        const int routes = T * 8, tiles = (routes / rows + 256 < routes ? routes / rows + 256 : routes) + (T + rows - 1) / rows; // moeMaximumTiles
+        const struct { uint32_t hidden, routes_per_row; } p = {D, 9};
+        SP("moe_gather_rows", GRID(tiles, D / 256, 1, 256), p, G.mixb, G.grt, G.tdesc, G.tcnt, G.xs);
     }
-    // m8 tiles up to 8 rows, m16 past; an m8 pass splits K in two by Splash's MoePartitionLaw (selectMoe): its tiles a
-    // core, the step's distinct experts E (1 - (1 - k / E)^rows) and the shared slice's, times the pass's column tiles
-    // (gate/up: 512 / 32, down: 2048 / 64), split below `saturating` threadgroups a core or in (fromWaves, waves) waves
-    // of `resident`. The Apple10 staged tile {resident 10, saturating 6}; the Pros (16-31 cores) from 2 waves, every
-    // other Apple10 GPU from 1, up to 12.
-    int guk = 0, dk = 0;
-    if (!prompt && tr == 8) {
-        const int cores = gpu_cores() ? gpu_cores() : 40, from = cores >= 16 && cores < 32 ? 2 : 1;
-        const double tiles = 256.0 * (1.0 - pow(1.0 - 8.0 / 256.0, T)) + (T + 7) / 8;
-        const double gpc = 16 * tiles / cores, dpc = 32 * tiles / cores;
-        guk = gpc < 6 || (gpc > from * 10.0 && gpc <= 12 * 10.0);
-        dk = dpc < 6 || (dpc > from * 10.0 && dpc <= 12 * 10.0);
-    }
-    if (chain) guk = dk; // both passes take the down pass's partitions
-    char gu[48], dn[48];
-    snprintf(gu, sizeof gu, "moe_expert_gguf_m%d%s_gate_up", tr, guk ? "k2" : "");
-    snprintf(dn, sizeof dn, "moe_expert_gguf_m%d%s_down", tr, dk ? "k2" : "");
-    uint64_t ub[15] = {narrow ? G.mixb : G.xs, G.tdesc, G.tcnt}, db[11] = {G.inter, G.tdesc, G.tcnt};
-    sp_planes(L->gs, ub + 3); sp_planes(L->us, ub + 6); sp_planes(L->ds, db + 3);
-    ub[9] = G.inter; ub[10] = G.slots; ub[11] = G.escale; ub[12] = G.grt; ub[13] = 0; ub[14] = L->spck;
-    db[6] = G.eout; db[7] = G.slots; db[8] = G.escale; db[9] = 0; db[10] = L->spck;
-    const SpGateUp up = {D, 512, 256, sp_fmt(L->ge->ty), sp_fmt(L->gs->ty), sp_fmt(L->ue->ty), sp_fmt(L->us->ty), 256, 256, 0, narrow ? T : 0, 9};
-    unsigned f4[4] = {up.gate_routed, up.gate_shared, up.up_routed, up.up_shared};
-    sp_sort(f4, 4);
-    const SpDown dp = {512, D, 256, sp_fmt(L->de->ty), sp_fmt(L->ds->ty), 256, 256, 0};
-    unsigned f2[2] = {dp.routed, dp.shared};
-    sp_sort(f2, 2);
-    if (chain) { // moe_expert_gguf_m<rows>_chained: the gate/up formats then the down pass's, the grid chained_grid
-        const struct { SpGateUp gate_up; SpDown down; uint32_t polls; } cp = {up, dp, 4096}; // MoeGgufChainedParams
-        _Static_assert(sizeof cp == 84, "Splash's ABI");
-        uint64_t cb[19];
-        memcpy(cb, ub, 13 * 8); memcpy(cb + 13, db + 3, 3 * 8); cb[16] = G.eout; cb[17] = 0; cb[18] = L->spck;
-        unsigned f6[6] = {f4[0], f4[1], f4[2], f4[3], f2[0], f2[1]};
-        char ch[48]; snprintf(ch, sizeof ch, "moe_expert_gguf_m%d%s_chained", tr, dk ? "k2" : "");
-        gpu_indirect = G.tcnt + 80;
-        gpu_sp(ch, f6, 6, cb, 19, &cp, sizeof cp, 17, 0, 0, 0, dk ? 128 : 64, 0);
+    // the passes: their parameters, formats and buffers, chained as one
+    struct {
+        struct { uint32_t input_size, output_size, experts, gate_routed, gate_shared, up_routed, up_shared, floor_slots, chunk_slots, tiles, input_rows, routes_per_row; } up;
+        struct { uint32_t input_size, output_size, experts, routed, shared, floor_slots, chunk_slots, tiles; } down;
+        uint32_t polls;
+    } p = {{D, 512, 256, fmt_id(L->ge), fmt_id(L->gs), fmt_id(L->ue), fmt_id(L->us), 256, 256, 0, narrow ? T : 0, 9},
+           {512, D, 256, fmt_id(L->de), fmt_id(L->ds), 256, 256, 0}, 4096};
+    _Static_assert(sizeof p == 84, "Splash's ABI");
+    unsigned f[6] = {p.up.gate_routed, p.up.gate_shared, p.up.up_routed, p.up.up_shared, p.down.routed, p.down.shared};
+    fmt_set(f, 4); fmt_set(f + 4, 2);
+    uint64_t b[19] = {narrow ? G.mixb : G.xs, G.tdesc, G.tcnt, [9] = G.inter, G.slots, G.escale, G.grt, [16] = G.eout, 0, L->chunk};
+    img_planes(L->gs, b + 3); img_planes(L->us, b + 6); img_planes(L->ds, b + 13);
+    const int k2 = !prompt && rows == 8, down2 = k2 && halves(T, D / 64), up2 = k2 && (chain ? down2 : halves(T, 512 / 32));
+#define EXPERT(pass, two) "moe_expert_gguf_m%d%s_" pass, rows, (two) ? "k2" : ""
+    if (chain) {
+        gpu_indirect = G.tcnt + 80; // MoeTileCount's chained_grid
+        gpu_run(key(EXPERT("chained %u %u %u %u %u %u", down2), f[0], f[1], f[2], f[3], f[4], f[5]), b, 19, &p, sizeof p, GRID(0, 0, 0, down2 ? 128 : 64));
     } else {
-        gpu_indirect = G.tcnt + 8; // MoeTileCount's gate_up_grid
-        gpu_sp(gu, f4, 4, ub, 15, &up, sizeof up, 13, 0, 0, 0, guk ? 128 : 64, 0);
+        b[13] = 0; b[14] = L->chunk;
+        gpu_indirect = G.tcnt + 8; // its gate_up_grid
+        gpu_run(key(EXPERT("gate_up %u %u %u %u", up2), f[0], f[1], f[2], f[3]), b, 15, &p.up, sizeof p.up, GRID(0, 0, 0, up2 ? 128 : 64));
+        uint64_t d[11] = {G.inter, G.tdesc, G.tcnt, [6] = G.eout, G.slots, G.escale, 0, L->chunk};
+        img_planes(L->ds, d + 3);
         gpu_indirect = G.tcnt + 20; // its down_grid
-        gpu_sp(dn, f2, 2, db, 11, &dp, sizeof dp, 9, 0, 0, 0, dk ? 128 : 64, 0);
+        gpu_run(key(EXPERT("down %u %u", down2), f[4], f[5]), d, 11, &p.down, sizeof p.down, GRID(0, 0, 0, down2 ? 128 : 64));
     }
-    const SpCombine cp = {T, D, 9};
-    const uint64_t cb[5] = {G.eout, G.rrow, G.rwt, G.zb, G.brb};
-    // from 64 rows one simdgroup per 256 values of a row (moe_combine_vec), below the threadgroup's (addCombine)
-    if (T >= 64) sp("moe_combine_vec", cb, 5, &cp, sizeof cp, T, D / 256, 32);
-    else sp("moe_combine", cb, 5, &cp, sizeof cp, T, D / 256, 256);
-    spb = 1;
+    // from 64 rows one simdgroup per 256 values of a row, below the threadgroup's (addCombine)
+    const struct { uint32_t rows, hidden, routes_per_row; } combine = {T, D, 9};
+    SP(T >= 64 ? "moe_combine_vec" : "moe_combine", GRID(T, D / 256, 1, T >= 64 ? 32 : 256), combine, G.eout, G.rrow, G.rwt, G.zb, G.brb);
+}
+
+// A block on the residual G.res for the rows of the row table (layer NL is the MTP block)
+void layer(int l, int T) {
+    Layer *L = &Ls[l];
+    if (l == 1) mix_flush(G.res, T), ple(T); // the per-layer embeddings read the streams whole (defersCombine)
+    mix(G.res, L->an, L->adi, L->au, T, 0);
+    for (int k = 0; k < DL && q4_dflash; k++) // the draft's hidden rows: the mixer input of the layer after each of dtl
+        if (l == dtl[k] + 1) RUN("dcap", T, 1, 256, .p = {G.mixb, G.dcap}, .i = {k});
+    if (L->rec) recurrent(L, T); else attention(L, T);
+    pending = 1;
+    mix(G.res, L->fn, L->fdi, L->fu, T, 0);
+    moe(L, T);
+    pending = 1;
 }

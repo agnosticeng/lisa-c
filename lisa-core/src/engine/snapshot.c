@@ -1,108 +1,93 @@
-// lisa-core: sessions saved, stashed and restored.
+// lisa-core: sessions' states cached in memory, saved to files and restored.
 #include "engine.h"
+#include "snapshot.h"
 #include <unistd.h>
 
-static FILE *snap_open(const char *path, Snap *h) {
-    FILE *f = fopen(path, "rb");
-    if (!f) { fail("cannot open %s", path); return NULL; }
-    if (fread(h, sizeof *h, 1, f) != 1 || memcmp(h->magic, "LISASNP1", 8) || strncmp(h->id, q4_identity(), sizeof h->id)) {
-        fclose(f); fail("%s: not a snapshot of this model and cache format", path); return NULL;
-    }
-    return f;
-}
-static int snap_write(int s, FILE *f, int ref) {
-    Snap h = {.magic = "LISASNP1", .len = S[s].len, .draft = S[s].draft};
-    snprintf(h.id, sizeof h.id, "%s", q4_identity());
+// A snapshot: a header (magic, the model's identity, the length, the draft flag and the acceptance statistics), then the
+// session's memory for its tokens (q4_stash), whose first part is the tokens themselves. A cached state ends in its
+// references: its KV pages, q4_kv_pages(len) words, and its recurrent states' GPU slot; a file holds their bytes there.
+typedef struct { char magic[8], id[120]; int len, draft; float acc[DEPTH], tries[DEPTH]; } Snap;
+static const char magic[9] = "LISASNP1";
+static int ours(const Snap *h) { return !memcmp(h->magic, magic, 8) && !strncmp(h->id, q4_identity(), sizeof h->id); }
+
+int stash(int s, int cap, int len, void **data, size_t *bytes) {
+    settle(); // the GPU may still be writing the session; its states quantize on it
+    Snap h = {.len = len, .draft = !cap && S[s].draft}; // a captured state holds no pending draft
+    memcpy(h.magic, magic, 8); snprintf(h.id, sizeof h.id, "%s", q4_identity());
     memcpy(h.acc, S[s].acc, sizeof h.acc); memcpy(h.tries, S[s].tries, sizeof h.tries);
-    return fwrite(&h, sizeof h, 1, f) != 1 || q4_snapshot(s, S[s].len, f, 1 | ref << 1);
-}
-int lisa_save(int s, const char *path) {
-    if (s < 0 || s >= ns || !S[s].live) return fail("no session %d", s);
-    settle(); // the GPU may still be writing the session
-    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)getpid());
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return fail("cannot write %s", tmp);
-    int bad = snap_write(s, f, 0);
-    bad |= fclose(f) != 0;
-    if (bad || rename(tmp, path)) { unlink(tmp); return fail("cannot write %s", path); }
-    return 0;
-}
-int lisa_peek(const char *path, int *tok, int cap) {
-    Snap h; FILE *f = snap_open(path, &h);
-    if (!f) return -1;
-    int n = h.len < cap ? h.len : cap, ok = fread(tok, sizeof(int), (size_t)n, f) == (size_t)n;
-    fclose(f);
-    return ok ? h.len : fail("%s: truncated", path);
-}
-static int snap_read(int s, FILE *f, const Snap *h, const char *what, int ref) {
-    if (h->len + DEPTH + 4 > q4_ctx) { fclose(f); return fail("%s: %d tokens do not fit the context (%d)", what, h->len, q4_ctx); }
-    settle();
-    lg_none();
-    int bad = q4_snapshot(s, h->len, f, ref << 1);
-    fclose(f);
-    if (bad) { q4_clear(s); S[s].len = 0; S[s].draft = 0; return fail("%s: truncated", what); }
-    S[s].fresh = 0; S[s].len = h->len; S[s].draft = h->draft; S[s].gpick = 0;
-    memcpy(S[s].acc, h->acc, sizeof h->acc); memcpy(S[s].tries, h->tries, sizeof h->tries);
-    return 0;
-}
-int lisa_restore(int s, const char *path) {
-    if (s < 0 || s >= ns || !S[s].live) return fail("no session %d", s);
-    Snap h; FILE *f = snap_open(path, &h);
-    if (!f) return -1;
-    return snap_read(s, f, &h, path, 0);
-}
-int lisa_stash(int s, void **data, size_t *bytes) {
-    if (s < 0 || s >= ns || !S[s].live) return fail("no session %d", s);
-    settle();
     char *p = NULL; size_t n = 0;
     FILE *f = open_memstream(&p, &n);
-    if (!f) return fail("no memory for a cached state");
-    int bad = snap_write(s, f, 1);
-    bad |= fclose(f) != 0;
+    int bad = !f || fwrite(&h, sizeof h, 1, f) != 1 || q4_stash(s, cap, len, f);
+    if (f) bad |= fclose(f) != 0;
     if (bad) { free(p); return fail("no memory for a cached state"); }
     *data = p; *bytes = n;
     return 0;
 }
-int lisa_unstash(int s, const void *data, size_t bytes) {
-    if (s < 0 || s >= ns || !S[s].live) return fail("no session %d", s);
+int lisa_stash(int s, void **data, size_t *bytes) { return session_ok(s) ? stash(s, 0, S[s].len, data, bytes) : -1; }
+
+// A snapshot into session s (a cached state: ref) from f, which it closes; f NULL: it could not be opened
+static int restore(int s, FILE *f, const char *what, int ref) {
     Snap h;
-    FILE *f = bytes >= sizeof h ? fmemopen((void *)data, bytes, "rb") : NULL;
-    if (!f || fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "LISASNP1", 8) || strncmp(h.id, q4_identity(), sizeof h.id)) {
-        if (f) fclose(f);
-        return fail("not a cached state of this model and cache format");
+    int r = -1;
+    if (!f || fread(&h, sizeof h, 1, f) != 1 || !ours(&h)) fail("%s: not a snapshot of this model and cache format", what);
+    else if (h.len + DEPTH + 4 > q4_ctx) fail("%s: %d tokens do not fit the context (%d)", what, h.len, q4_ctx);
+    else if (session_ok(s)) {
+        settle(); lg_none();
+        r = q4_unstash(s, h.len, f, ref);
+        if (r) q4_clear(s), h.len = h.draft = 0, fail("%s: truncated", what);
+        S[s].fresh = S[s].gpick = 0; S[s].len = h.len; S[s].draft = h.draft;
+        memcpy(S[s].acc, h.acc, sizeof h.acc); memcpy(S[s].tries, h.tries, sizeof h.tries);
     }
-    return snap_read(s, f, &h, "cached state", 1);
+    if (f) fclose(f);
+    return r;
 }
-// A cached state's page references, q4_kv_pages(len) words, then its GPU state slot: the snapshot's last parts
-static const uint32_t *stash_pages(const void *data, size_t bytes, int *np) {
+int lisa_restore(int s, const char *path) { return restore(s, fopen(path, "rb"), path, 0); }
+int lisa_unstash(int s, const void *data, size_t bytes) { return restore(s, bytes ? fmemopen((void *)data, bytes, "rb") : NULL, "cached state", 1); }
+int lisa_peek(const char *path, int *tok, int cap) {
+    Snap h; FILE *f = fopen(path, "rb");
+    int ok = f && fread(&h, sizeof h, 1, f) == 1 && ours(&h);
+    const size_t n = ok ? (size_t)(h.len < cap ? h.len : cap) : 0;
+    ok = ok && fread(tok, sizeof(int), n, f) == n;
+    if (f) fclose(f);
+    return ok ? h.len : fail("%s: not a snapshot of this model and cache format", path);
+}
+
+static const uint32_t *references(const void *data, size_t bytes, int *np) {
     const Snap *h = data;
-    if (!data || bytes < sizeof *h || memcmp(h->magic, "LISASNP1", 8) || strncmp(h->id, q4_identity(), sizeof h->id)) return NULL;
+    if (!data || bytes < sizeof *h || !ours(h)) return NULL;
     *np = q4_kv_pages(h->len);
-    if (bytes < sizeof *h + 4 * (size_t)*np + 4) return NULL;
-    return (const uint32_t *)((const char *)data + bytes - 4 * (size_t)*np - 4);
+    const size_t tail = 4 * (size_t)*np + 4;
+    return bytes < sizeof *h + tail ? NULL : (const uint32_t *)((const char *)data + bytes - tail);
 }
 void lisa_stash_free(void *data, size_t bytes) {
-    int np; const uint32_t *ids = stash_pages(data, bytes, &np);
-    if (ids) { q4_pages_free(ids, np); q4_state_free((int)ids[np]); }
+    int np; const uint32_t *ref = references(data, bytes, &np);
+    if (ref) q4_pages_free(ref, np), q4_state_free((int)ref[np]);
     free(data);
 }
-size_t lisa_stash_size(const void *data, size_t bytes) { int np; return bytes + (stash_pages(data, bytes, &np) ? q4_state_bytes() : 0); }
+size_t lisa_stash_size(const void *data, size_t bytes) { int np; return bytes + (references(data, bytes, &np) ? q4_state_bytes() : 0); }
 int lisa_stash_save(const void *data, size_t bytes, const char *path) {
-    int np; const uint32_t *ids = stash_pages(data, bytes, &np);
-    if (!ids) return fail("not a cached state of this model and cache format");
+    int np; const uint32_t *ref = references(data, bytes, &np);
+    if (!ref) return fail("not a cached state of this model and cache format");
     char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)getpid());
+    const size_t head = (size_t)((const char *)ref - (const char *)data);
     FILE *f = fopen(tmp, "wb");
-    if (!f) return fail("cannot write %s", tmp);
-    const size_t head = bytes - 4 * (size_t)np - 4;
-    int bad = fwrite(data, 1, head, f) != head || q4_pages_save(ids, np, f) || q4_state_save((int)ids[np], f);
-    bad |= fclose(f) != 0;
-    if (bad || rename(tmp, path)) { unlink(tmp); return fail("cannot write %s", path); }
-    return 0;
+    int bad = !f || fwrite(data, 1, head, f) != head || q4_pages_save(ref, np, f) || q4_state_save((int)ref[np], f);
+    if (f) bad |= fclose(f) != 0;
+    if (!bad && !rename(tmp, path)) return 0;
+    unlink(tmp);
+    return fail("cannot write %s", path);
 }
-void lisa_cache_pages(size_t bytes, int (*reclaim)(void)) { q4_cache_pages(bytes, reclaim); }
+int lisa_save(int s, const char *path) {
+    void *data; size_t bytes;
+    if (lisa_stash(s, &data, &bytes)) return -1;
+    const int r = lisa_stash_save(data, bytes, path);
+    lisa_stash_free(data, bytes);
+    return r;
+}
 const int *lisa_stash_tokens(const void *data, size_t bytes, int *n) {
     const Snap *h = data;
     if (bytes < sizeof *h || bytes < sizeof *h + sizeof(int) * (size_t)h->len) return NULL;
     *n = h->len;
-    return (const int *)((const char *)data + sizeof *h);
+    return (const int *)(h + 1);
 }
+void lisa_cache_pages(size_t bytes, int (*reclaim)(void)) { q4_cache_pages(bytes, reclaim); }

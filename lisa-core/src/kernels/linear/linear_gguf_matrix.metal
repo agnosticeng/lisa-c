@@ -12,7 +12,7 @@
 // [split][row][destination column] and the last partition to arrive adds them in partition order
 // (kernels/common/split_reduce.h).
 // Modified for lisa: trimmed to the kernels lisa dispatches (see NOTICE).
-#pragma clang fp reassociate(off)
+#include "kernels/common/source_order.h"
 #include "kernels/abi/Gguf.h"
 #include "kernels/common/gguf_matrix_tile.h"
 #include "kernels/common/gguf_segments.h"

@@ -1,6 +1,6 @@
 // lisa-core as a library (include/lisa.h): the model's load and the sessions' settings. src/engine holds the rest:
-// prompt.c (the prompts' forwards), decode.c (lisa_decode: plain and MTP steps), dflash.c (the DFlash2 draft's cycles),
-// accept.c and steps.c (what a cycle's rows are worth, and cost), sample.c (picks on the host), snapshot.c.
+// prompt.c (the prompts' forwards), decode.c (lisa_decode: plain and MTP steps), cycle.c (the DFlash2 draft's cycles),
+// accept.c and steps.c (what a cycle's rows are worth, and cost), snapshot.c.
 // Every session keeps its pending draft, the drafts of all sessions are made together, and all their verify rows go
 // through one target forward. Greedy or sampled (lisa_sample), drafts either way; nothing is printed.
 #include "engine/engine.h"
@@ -13,13 +13,21 @@ int ns, mtp; // mtp: drafts per verify, 0 auto
 static char err[256];
 
 int fail(const char *f, ...) { va_list v; va_start(v, f); vsnprintf(err, sizeof err, f, v); va_end(v); return -1; }
-struct Held nx;
+static int valid(int s) { return s >= 0 && s < ns; }
+int session_ok(int s) { return (valid(s) && S[s].live) || (fail("no session %d", s), 0); }
 void drop(void) { if (nx.on) gpu_release(0), q4_unhold(), nx.on = 0; } // a held step that never runs leaves the states as they were
 void lg_none(void) { for (int s = 0; s < MAXS; s++) S[s].lg = -1; }
 void settle(void) { drop(); gpu_idle(); } // the queue runs in order: the last submission done, everything is
 // A new session's state is cleared at its first forward, not when it starts: a restore or fork overwrites it (Splash
 // clears a lane only at a cold start, QwenState.cpp).
 void unfresh(int s) { if (S[s].fresh) { S[s].fresh = 0; q4_clear(s); } }
+int sampled(int s) { return S[s].smp.temperature > 0 && !S[s].exact; }
+// The session's sampler and least length into the GPU's table, before a forward that picks for it
+void sampler(int s) {
+    const lisa_sampler off = {0}, *p = sampled(s) ? &S[s].smp : &off;
+    q4_sampler(s, p->temperature, p->top_k, p->top_p, p->min_p, p->seed, S[s].until);
+    S[s].gver = S[s].ver;
+}
 
 const lisa_chat *lisa_info(void) { return &q4_chat; }
 const char *lisa_error(void) { return err; }
@@ -27,15 +35,13 @@ int lisa_ctx(void) { return q4_ctx; }
 
 int lisa_session(void) {
     for (int s = 0; s < ns; s++) if (!S[s].live) {
-        S[s].live = 1; S[s].len = 0; S[s].draft = 0; S[s].exact = 0; S[s].lg = -1; S[s].until = 0; S[s].upto = INT_MAX; S[s].gpick = 0; S[s].ver++;
-        S[s].smp = (lisa_sampler){0};
+        S[s] = (struct Session){.live = 1, .fresh = 1, .lg = -1, .upto = INT_MAX, .ver = S[s].ver + 1, .gver = S[s].gver};
         for (int i = 0; i < DEPTH; i++) S[s].acc[i] = 0.7f * 4, S[s].tries[i] = 4; // prior: 70 % per index
-        S[s].fresh = 1;
         return s;
     }
     return fail("no free session (%d allocated)", ns);
 }
-void lisa_free(int s) { if (s >= 0 && s < ns) S[s].live = 0; }
+void lisa_free(int s) { if (valid(s)) S[s].live = 0; }
 int lisa_len(int s) { return S[s].len; }
 const int *lisa_tokens(int s, int *n) { *n = S[s].len; return q4_tokens(s); }
 
@@ -65,35 +71,31 @@ int lisa_eog(int tok) { return tok == Q4_EOS || tok == Q4_EOT; }
 // that selects other kernels (ExecutionPlans::prefillRowClasses: lisa's decode tiles at 1, 2, 3 and 9 rows, its
 // short prompt tiles from 17, its prefill tile from 65), a decode step of each width, and a state restore: no request
 // then waits for a pipeline to be created or for its first-touch pages.
-static int warmup_steps(void) {
-    static const int classes[] = {1, 2, 3, 9, 17, 65};
+static int warmup(void) {
+    static const short classes[] = {Q4_ROWS, 1, 2, 3, 9, 17, 65};
     static int tok[Q4_ROWS];
-    int rows = Q4_ROWS < q4_ctx / 2 ? Q4_ROWS : q4_ctx / 2;
-    for (int c = -1; c < (int)(sizeof classes / sizeof *classes); c++) {
-        const int s = lisa_session();
-        if (s < 0 || lisa_append(s, tok, c < 0 ? rows : classes[c])) return -1;
-        lisa_logits(s);
+    int ss[MAXS], out[MAXS * LISA_STEP], nout[MAXS];
+    void *d; size_t b;
+    for (unsigned c = 0; c < sizeof classes / sizeof *classes; c++) {
+        const int s = lisa_session(), most = q4_ctx / 2;
+        if (s < 0 || lisa_append(s, tok, classes[c] < most ? classes[c] : most)) return -1;
+        gpu_idle();
         lisa_free(s);
     }
-    int ss[MAXS], out[MAXS * LISA_STEP], nout[MAXS], n = 0;
-    ss[0] = lisa_session();
-    if (ss[0] < 0 || lisa_append(ss[0], tok, 1)) return -1;
-    void *d; size_t b; // a state restore
-    if (lisa_stash(ss[0], &d, &b)) return -1;
-    lisa_free(ss[0]); // the restored session takes its place
-    ss[0] = lisa_session();
-    const int bad = ss[0] < 0 || lisa_unstash(ss[0], d, b);
-    lisa_stash_free(d, b);
-    if (bad) return -1;
-    for (n = 1; n <= ns; n++) { // a decode step of n sessions
-        if (n > 1 && ((ss[n - 1] = lisa_session()) < 0 || lisa_append(ss[n - 1], tok, 1))) return -1;
+    for (int n = 1; n <= ns; n++) { // a decode step of n sessions, the first of them restored
+        if ((ss[n - 1] = lisa_session()) < 0 || lisa_append(ss[n - 1], tok, 1)) return -1;
+        if (n == 1) {
+            if (lisa_stash(*ss, &d, &b)) return -1;
+            const int bad = lisa_unstash(*ss, d, b);
+            lisa_stash_free(d, b);
+            if (bad) return -1;
+        }
         if (lisa_decode(n, ss, NULL, out, nout)) return -1;
     }
     for (int i = 0; i < ns; i++) lisa_free(ss[i]);
-    dstat_clear(); // the warmups' steps are no statistics
+    cycle_clear(); // the warmups' steps are no statistics
     return 0;
 }
-static int warmup(void) { sc_warm = 1; const int r = warmup_steps(); sc_warm = 0; return r; }
 
 int lisa_load(const lisa_config *c) {
     checks_read();
@@ -101,29 +103,32 @@ int lisa_load(const lisa_config *c) {
     if (loaded) return fail("a model is already loaded");
     ns = c->sessions > 0 ? c->sessions : 1;
     if (ns > MAXS) return fail("at most %d sessions", MAXS);
-    if (c->kv && c->kv != 16 && c->kv != 8 && c->kv != 4) return fail("kv is 16, 8 or 4 bits");
-    if (c->kv) q4_kv = c->kv;
     if (c->mtp < -1 || c->mtp > DEPTH) return fail("mtp is -1 to %d", DEPTH);
     mtp = c->mtp < 0 ? -1 : c->mtp;
     jmp_buf jb;
-    if (setjmp(jb)) { die_jmp = NULL; return fail("%s", die_msg); } // the process should exit: the load is half done
-    die_jmp = &jb;
+    if (setjmp(jb)) { fatal_jmp = NULL; return fail("%s", fatal_msg); } // the process should exit: the load is half done
+    fatal_jmp = &jb;
     q4_load(c->model ? c->model : "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M", ns, c->ctx, c->draft);
-    die_jmp = NULL;
+    fatal_jmp = NULL;
     loaded = 1;
-    return sc_measure(c->model ? c->model : "", c->draft ? c->draft : "") || warmup(); // the decode step costs, as Splash's start measures them; then its warmups
+    // the decode step costs, as Splash's start measures them; then its warmups
+    if (measure_steps(c->model ? c->model : "", c->draft ? c->draft : "")) return -1;
+    forced.warm = 1;
+    const int r = warmup();
+    forced.warm = 0;
+    return r;
 }
 
 int lisa_vocab(void) { return q4_vocab(); }
-void lisa_exact(int s, int on) { if (s >= 0 && s < ns) S[s].exact = on, S[s].ver++; }
-void lisa_min_len(int s, int len) { if (s >= 0 && s < ns) S[s].until = len, S[s].ver++; }
-void lisa_max_len(int s, int len) { if (s >= 0 && s < ns) S[s].upto = len > 0 ? len : INT_MAX; }
-void lisa_sample(int s, const lisa_sampler *smp) { if (s >= 0 && s < ns) S[s].smp = smp ? *smp : (lisa_sampler){0}, S[s].ver++; }
+void lisa_exact(int s, int on) { if (valid(s)) S[s].exact = on, S[s].ver++; }
+void lisa_min_len(int s, int len) { if (valid(s)) S[s].until = len, S[s].ver++; }
+void lisa_max_len(int s, int len) { if (valid(s)) S[s].upto = len > 0 ? len : INT_MAX; }
+void lisa_sample(int s, const lisa_sampler *smp) { if (valid(s)) S[s].smp = smp ? *smp : (lisa_sampler){0}, S[s].ver++; }
 const float *lisa_logits(int s) {
-    if (s < 0 || s >= ns || !S[s].exact || S[s].lg < 0) return NULL;
+    if (!valid(s) || !S[s].exact || S[s].lg < 0) return NULL;
     if (lg_ticket >= 0) gpu_wait(lg_ticket); // unified memory: the rows are readable once their submission is done
     return q4_logits(S[s].lg);
 }
 
 // The pick sits at tokens[len]; the GPU wrote it before lisa_logits returned. A held next step reads it when it runs.
-void lisa_pick(int s, int tok) { if (s >= 0 && s < ns) q4_tokens(s)[S[s].len] = tok, S[s].draft = 0, S[s].gpick = 0; }
+void lisa_pick(int s, int tok) { if (valid(s)) q4_tokens(s)[S[s].len] = tok, S[s].draft = 0, S[s].gpick = 0; }

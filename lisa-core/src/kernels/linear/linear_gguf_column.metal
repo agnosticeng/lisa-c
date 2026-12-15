@@ -16,7 +16,7 @@
 // its fp32 partials and the last partition to arrive adds them in partition order (kernels/common/split_reduce.h) and
 // stores the sum so.
 // Modified for lisa: trimmed to the kernels lisa dispatches (see NOTICE).
-#pragma clang fp reassociate(off)
+#include "kernels/common/source_order.h"
 #include "kernels/abi/Gguf.h"
 #include "kernels/common/gguf_column_tile.h"
 #include "kernels/common/gguf_segments.h"

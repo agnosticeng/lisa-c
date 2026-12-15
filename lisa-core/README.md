@@ -18,7 +18,7 @@ Text only (the vision projector is not run yet). Greedy or sampled decoding, bot
 | --- | --- |
 | `src/main.c` | Command line: sessions, prompt processing, serial / MTP / multi-session decoding |
 | `src/lisa.c`, `include/lisa.h` | The library API: the model's load, sessions, their settings |
-| `src/engine/` | What runs the sessions: prompts (`prompt.c`), decode steps (`decode.c`), DFlash2 cycles (`dflash.c`), a cycle's rows (`steps.c` their costs, `accept.c` their chances), host picks (`sample.c`), `snapshot.c` |
+| `src/engine/` | What runs the sessions: prompts (`prompt.c`), decode steps (`decode.c`), DFlash2 cycles (`cycle.c`), a cycle's rows (`steps.c` their costs, `accept.c` their chances), `snapshot.c` |
 | `src/models/qwen4/` | The Qwen 4 graph: forwards (`qwen4.c`), weights and buffers (`load.c`), attention and its pages (`kv.c`), recurrent layers (`gdn.c`), PLE (`ple.c`), mixes and experts (`blocks.c`), the draft (`dflash.c`), `snapshot.c` |
 | `src/kernels/` | Every Metal kernel, by subject; Splash's but for the files named as lisa's here (see NOTICE): |
 | `src/kernels/abi/`, `common/` | The parameters shared with the host, the tiles' code; lisa's `prelude.h`, before each of its own files |
@@ -56,9 +56,6 @@ make                       # build/lisa
 | `--ctx` | Tokens per session (default: as many as the RAM budget allows, up to the model's 1M) |
 | `--depth` | MTP drafts per verify: `auto` (default) or 0 to 3 |
 | `--draft` | A DFlash2 draft in place of MTP: a Hugging Face cache id (`incoai/Qwen4-35B-A3B-DFlash2`), a directory or a `.safetensors` path |
-| `--kv` | Key/value cache format: `q8`, the int8 pages (the only one the attention kernels take) |
-| `--debug` | Per-stage checksums |
-| `--prof` | GPU time per kernel |
 
 The RAM budget is physical RAM minus 8 GiB, less the weights. Each session owns its recurrent states, its
 key/value pages and its QSA keys.
@@ -88,7 +85,7 @@ sharded block selection for long contexts (`block_indexer_select_hist` and the k
   default context on a 128 GB machine, against 73 GB with both files resident. The files' pages stay in the page cache, which the system may reclaim; the table's
   are read ahead at load.
 - **Kernels:** compiled at run time from their Metal sources, embedded in the library as text (no metallib; without
-  comments, DEFLATE-compressed): a library a source file, built at the first dispatch of one of its kernels, so a
+  comments, shortened and LZMA-compressed): a library a source file, built at the first dispatch of one of its kernels, so a
   kernel nothing dispatches is never compiled; Apple's shader cache keeps them across runs. `make kernels` compiles
   them all offline, for errors at build time.
 - **Dispatch:** kernels take raw GPU addresses. Every dispatch of a forward carries a row table: the session and
@@ -157,7 +154,7 @@ sharded block selection for long contexts (`block_indexer_select_hist` and the k
   lane's tree are in no lane and route through no expert (`moe_group_routes_verified`'s lane rows, which `dtree`
   writes).
 
-  **Comparing with Splash:** `LISA_DLIST=FILE` writes every dispatch in order (with `--prof`, its GPU time), as
+  **Comparing with Splash:** `LISA_DLIST=FILE` writes every dispatch in order (with `LISA_PROF=1`, its GPU time), as
   `decode-profile --dispatch-list` does; `LISA_DSTEP=1` prints each cycle's rows, expected and kept tokens, time and
   context cost, as its `--step-log on` does; `LISA_DSPAN=1` prints where the GPU idles between a cycle's commands. See Checks.
 
@@ -200,14 +197,16 @@ sharded block selection for long contexts (`block_indexer_select_hist` and the k
   it a tie or prefers the other token.
 - `make kernels`: every Metal source compiled offline.
 
-Switches for measuring and comparing, read once at load (`src/core/checks.h`); none is needed in normal use:
+Switches for measuring and comparing, read once at load (`src/core/checks.h`). Only a checks build has them (`make
+CHECKS=1` at the top of the repository: `build/lisa-checks`); but for `LISA_SSTAT`, the release build ignores them:
 
 | Variable | Effect |
 | --- | --- |
-| `LISA_DSTAT=1` | A run's draft statistics at exit: tokens a cycle, time per cycle size, a cycle's phases |
+| `LISA_PROF=1` | Every dispatch timed on its own: the GPU time per kernel |
+| `LISA_DSTAT=1` | A run's draft statistics at exit, by a cycle's lanes: rows, tokens kept and expected, time, its phases |
 | `LISA_DSTEP=1` | A line a cycle: rows, expected and kept tokens, times (Splash's `--step-log on`) |
 | `LISA_DSPAN=1` | Where the GPU idles between a cycle's commands |
-| `LISA_DLIST=FILE` | Every dispatch in order, with `--prof` its GPU time (Splash's `--dispatch-list`) |
+| `LISA_DLIST=FILE` | Every dispatch in order, with `LISA_PROF` its GPU time (Splash's `--dispatch-list`) |
 | `LISA_VLOG=FILE` | Every kept verify row's logits (position, row, depth, the cycle's rows), to compare with another engine's on the same ids |
 | `LISA_FORCE=FILE` | Token ids that verify walks follow in place of the target's picks |
 | `LISA_TREEN=N` | N rows a lane every cycle, so runs are comparable |

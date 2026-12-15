@@ -1,4 +1,5 @@
 // lisa-core Metal kernels, common part: arguments, constants, GGUF block dequantization (see NOTICE at the repository root).
+#pragma once
 #include <metal_stdlib>
 #include <metal_tensor>
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
@@ -23,15 +24,13 @@ struct A { device char *p[12]; int i[12]; float f[4]; };
 #define TANC(t, d) ((int)((device const uchar *)(a.p[11] - 4096))[16 + (t) * 16 + (d)])
 #define RCELL(t) (TON ? TBASE(t) + TANC(t, TDEP(t)) : ROW(t).y)                             // row t's own cell
 #define TCELL(t, q) (TON && (q) >= TBASE(t) ? TBASE(t) + TANC(t, (q) - TBASE(t)) : (q))     // the cell row t reads for position q
-constant int TY [[function_constant(0)]]; // GGUF tensor type of the weight
+constant uint TY [[function_constant(0)]]; // GGUF tensor type of the weight
 
 #define UNROLL _Pragma("clang loop unroll(full)")
 #define P(T, k) ((device T *)a.p[k])
 constant float KV4[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 inline float silu(float x) { return x / (1.f + exp(-x)); }
 inline float h16(device const uchar *b) { return (float)*(device const half *)b; }
-// One word written: the GPU operation that applies a lapsed residency set's end (metal.m, res_beat).
-kernel void rkick(device uint *b [[buffer(0)]]) { b[0] = 0; }
 
 // The 32 weights of chunk c (values 32c..32c+31) of a row.
 inline void deq32(device const uchar *w, int c, thread float *o) {

@@ -1,4 +1,5 @@
 // lisa-core Metal kernels for Qwen 4: embeddings, PLE, norms, copies and verify rollback (attention and QSA: Splash's, kernels/).
+#include "kernels/common/prelude.h"
 
 // Token embedding into the four streams. p0 table, p1 tokens, p2 residual; i1 row bytes.
 kernel void embed(constant A &a [[buffer(0)]], uint t [[threadgroup_position_in_grid]], ushort c [[thread_index_in_threadgroup]]) {

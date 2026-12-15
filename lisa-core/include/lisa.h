@@ -8,7 +8,6 @@ typedef struct {
     const char *model; // GGUF path or Hugging Face cache id "org/name:QUANT"; NULL: the engine default
     int ctx;           // tokens per session, reserved at load; 0: 131072 (fewer if the RAM budget allows less)
     int sessions;      // live sessions; 0: as many as fit
-    int kv;            // key/value cache bits: 16, 8 or 4; 0: the engine default (8)
     int mtp;           // MTP drafts per verify, 1 to 3 (fewer when many sessions decode together); 0: auto; -1: no MTP
     const char *draft; // a DFlash2 draft (a .safetensors path, its directory or a Hugging Face cache id, such as
                        // incoai/Qwen4-35B-A3B-DFlash2) in place of MTP: up to 4 sessions decoded together gain up to 16

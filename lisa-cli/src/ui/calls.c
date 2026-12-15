@@ -106,7 +106,7 @@ static void diff(Buf *o, const char *path, const char *old, const char *nw, int 
     }
     *del = no - p - q; *add = nn - p - q;
     char full[2048];
-    snprintf(full, sizeof full, path[0] == '/' || !S.wd ? "%s%s" : "%s/%s", path[0] == '/' || !S.wd ? "" : S.wd, path);
+    snprintf(full, sizeof full, path[0] == '/' || !session_info.wd ? "%s%s" : "%s/%s", path[0] == '/' || !session_info.wd ? "" : session_info.wd, path);
     char *f = *nw ? slurp(full, NULL) : NULL, *at = f ? strstr(f, nw) : NULL;
     for (char *k = f; at && k < at; k++) start += *k == '\n';
     free(f);

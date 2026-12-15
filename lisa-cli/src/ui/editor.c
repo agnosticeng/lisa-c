@@ -83,7 +83,7 @@ static void popup(const Buf *b, size_t cur, Pop *p) {
     if (!b->n) return;
     if (b->p[0] == '/' && !memchr(b->p, ' ', b->n) && !memchr(b->p, '\n', b->n)) {
         p->kind = 1;
-        for (const char *const *c = S.commands; c && *c && p->n < 8; c++) {
+        for (const char *const *c = session_info.commands; c && *c && p->n < 8; c++) {
             const char *tab = strchr(*c, '\t');
             size_t nl = tab ? (size_t)(tab - *c) : strlen(*c);
             if (nl < b->n || strncmp(*c, b->p, b->n)) continue;
@@ -94,13 +94,13 @@ static void popup(const Buf *b, size_t cur, Pop *p) {
     }
     size_t s = cur;
     while (s && b->p[s - 1] != ' ' && b->p[s - 1] != '\n') s--;
-    if (s == cur || b->p[s] != '@' || !S.wd) return;
+    if (s == cur || b->p[s] != '@' || !session_info.wd) return;
     char pre[512];
     snprintf(pre, sizeof pre, "%.*s", (int)(cur - s - 1), b->p + s + 1);
     char *slash = strrchr(pre, '/'), dir[1024], base[512];
     snprintf(base, sizeof base, "%s", slash ? slash + 1 : pre);
     if (slash) slash[1] = 0; else pre[0] = 0;
-    snprintf(dir, sizeof dir, "%s/%s", S.wd, pre);
+    snprintf(dir, sizeof dir, "%s/%s", session_info.wd, pre);
     DIR *d = opendir(dir);
     if (!d) return;
     char *names[256];
@@ -139,7 +139,7 @@ static void complete(Buf *b, size_t *cur, const Pop *p, int sel) {
 
 static void status_row(Buf *r, int W, int armed, int help, int running) {
     Buf right = {0};
-    int max = S.ctx ? S.ctx : 0;
+    int max = session_info.ctx ? session_info.ctx : 0;
     if (max && ctx_used) bprintf(&right, GREY "ctx %d%% (%.1fk/%dk)", (int)((long)ctx_used * 100 / max), ctx_used / 1000.0, max / 1000);
     else if (max) bprintf(&right, GREY "%dk context", max / 1000);
     char rb[24];
