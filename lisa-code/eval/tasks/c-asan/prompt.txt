@@ -1,0 +1,1 @@
+make test passes on my machine but our CI, which runs it under AddressSanitizer with leak detection, reports memory errors in sb.c. Find and fix every memory bug in sb.c (overflows, leaks, undefined behavior), not just the one the test happens to hit.

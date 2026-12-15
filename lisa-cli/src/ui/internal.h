@@ -100,8 +100,6 @@ void md_commit(const char *s, size_t n);
 void fold_add(const char *title, const char *text, size_t n);
 void folds_clear(void);
 void folds_show(void);
-// plan.c: the live checklist rows
-void plan_rows(void);
 
 // editor.c: the input box as live rows (also drawn under the spinner of a running turn)
 typedef struct { int n, kind; size_t from; char item[8][192], desc[8][96]; } Pop;

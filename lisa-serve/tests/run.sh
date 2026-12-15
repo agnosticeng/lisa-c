@@ -5,7 +5,7 @@ dir=$(cd "$(dirname "$0")/.." && pwd)
 port=18089
 rm -rf "$dir/build/cache"
 start() {
-  "$dir/build/stub/lisa-serve" -m "$dir/tests/script.txt" --port $port --disk-cache-dir "$dir/build/cache" 2>> "$dir/build/serve.log" &
+  "$dir/build/stub/lisa-serve" -m "$dir/tests/script.txt" --port $port --disk-cache-dir "$dir/build/cache" --cache-memory 0.0001 2>> "$dir/build/serve.log" &
   pid=$!
   for i in 1 2 3 4 5 6 7 8 9 10; do curl -s "localhost:$port/health" > /dev/null && break; sleep 0.2; done
 }
@@ -101,16 +101,23 @@ printf "%s\n" "$r" | python3 -c 'import json,sys; c=json.load(sys.stdin)["choice
 # max_tokens is exact even when one step returns several tokens
 r=$(api '{"max_tokens":7,"messages":[{"role":"user","content":"cap"}]}')
 printf "%s\n" "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["usage"]["completion_tokens"]==7 and d["choices"][0]["finish_reason"]=="length", d' || fail "max_tokens cap: $r"
-# another question under the same long document resumes from the checkpoint kept shortly before the first one's end
+# Splash's points (the server's cache is 107 KB here, so most states go through the disk tier): another question
+# under the same system prompt resumes from the head's state, at its last whole 32-token page
 doc=$(python3 -c 'print(" ".join("w%d" % i for i in range(400)))')
-api '{"messages":[{"role":"user","content":"'"$doc"' first question?"}]}' > /dev/null
-r=$(api '{"messages":[{"role":"user","content":"'"$doc"' another one?"}]}')
-printf "%s\n" "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); u=d["usage"]; c=u["prompt_tokens_details"]["cached_tokens"]; assert c>=1024 and c<=u["prompt_tokens"]-256, u' || fail "checkpoint: $r"
-# a long prompt outlives the server: its snapshot on disk serves the same document after a restart
+api '{"messages":[{"role":"system","content":"'"$doc"'"},{"role":"user","content":"first question?"}]}' > /dev/null
+r=$(api '{"messages":[{"role":"system","content":"'"$doc"'"},{"role":"user","content":"another one?"}]}')
+printf "%s\n" "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); u=d["usage"]; c=u["prompt_tokens_details"]["cached_tokens"]; assert c>=1024 and c%32==0 and c<=u["prompt_tokens"]-20, u' || fail "head: $r"
+# another question under the same long document resumes from the rolling checkpoint at 4096 tokens
+big=$(python3 -c 'print(" ".join("w%d" % i for i in range(1500)))')
+qs=$(printf "q%.0s" $(seq 1 100))
+api '{"messages":[{"role":"user","content":"'"$big"' first question? '"$qs"'"}]}' > /dev/null
+r=$(api '{"messages":[{"role":"user","content":"'"$big"' another one? '"$qs"'"}]}')
+printf "%s\n" "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); u=d["usage"]; c=u["prompt_tokens_details"]["cached_tokens"]; assert c==4096, u' || fail "checkpoint: $r"
+# a state on disk outlives the server: the same document after a restart
 kill $pid; wait $pid 2>/dev/null || true
 start
-r=$(api '{"messages":[{"role":"user","content":"'"$doc"' a third one?"}]}')
-printf "%s\n" "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); u=d["usage"]; c=u["prompt_tokens_details"]["cached_tokens"]; assert c>=1024, u' || fail "disk cache: $r"
+r=$(api '{"messages":[{"role":"user","content":"'"$big"' a third one? '"$qs"'"}]}')
+printf "%s\n" "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); u=d["usage"]; c=u["prompt_tokens_details"]["cached_tokens"]; assert c==4096, u' || fail "disk cache: $r"
 # what cannot be honoured is refused, never ignored
 for body in '{"n":2,"messages":[{"role":"user","content":"x"}]}' \
             '{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]}]}' \

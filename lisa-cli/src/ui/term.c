@@ -139,7 +139,7 @@ void ui_end(void) { restore(); tty = 0; inited = 0; } // back to the terminal's 
 static char *dup0(const char *s) { return s ? xstrdup(s) : NULL; }
 void ui_setup(const UiSetup *s) {
     S = *s;
-    S.model = dup0(s->model); S.mode = dup0(s->mode); S.cwd = dup0(s->cwd); S.where = dup0(s->where); S.wd = dup0(s->wd);
+    S.model = dup0(s->model); S.cwd = dup0(s->cwd); S.where = dup0(s->where); S.wd = dup0(s->wd);
 }
 
 // The transcript: lines (with escapes), the last one open until a newline ends it; and the screen rows each takes

@@ -1,0 +1,8 @@
+date,region,product,amount
+2026-02-01,West,"A, b",10
+2026-02-01,East,B,5.5
+2026-02-02,West,C,abc
+2026-02-02,North,"D ""x""",4.5
+2026-02-03,East,E,
+2026-02-03,North,F,11
+2026-02-04,Zed,G,15.5

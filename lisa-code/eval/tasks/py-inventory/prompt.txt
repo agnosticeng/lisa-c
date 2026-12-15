@@ -1,0 +1,1 @@
+The tests in tests/ fail (run them with python3 -m unittest discover -s tests). Fix the bugs in src/inventory.py. Then make remove raise KeyError when the item does not exist and ValueError when there is not enough quantity; in both cases the inventory must stay unchanged. Add tests for that.

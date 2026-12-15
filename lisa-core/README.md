@@ -17,17 +17,26 @@ Text only (the vision projector is not run yet). Greedy or sampled decoding, bot
 | Path | Role |
 | --- | --- |
 | `src/main.c` | Command line: sessions, prompt processing, serial / MTP / multi-session decoding |
-| `src/core/` | `gpu.h` backend interface, `ops` dispatch helpers (scratch, row tables, projections), `util.h` |
+| `src/lisa.c`, `include/lisa.h` | The library API: the model's load, sessions, their settings |
+| `src/engine/` | What runs the sessions: prompts (`prompt.c`), decode steps (`decode.c`), DFlash2 cycles (`dflash.c`), a cycle's rows (`steps.c` their costs, `accept.c` their chances), host picks (`sample.c`), `snapshot.c` |
+| `src/models/qwen4/` | The Qwen 4 graph: forwards (`qwen4.c`), weights and buffers (`load.c`), attention and its pages (`kv.c`), recurrent layers (`gdn.c`), PLE (`ple.c`), mixes and experts (`blocks.c`), the draft (`dflash.c`), `snapshot.c` |
+| `src/kernels/` | Every Metal kernel, by subject; Splash's but for the files named as lisa's here (see NOTICE): |
+| `src/kernels/abi/`, `common/` | The parameters shared with the host, the tiles' code; lisa's `prelude.h`, before each of its own files |
+| `src/kernels/linear/` | Projections, and lisa's `weights.metal` (the weights re-tiled for them) |
+| `src/kernels/attention/` | Attention, its block indexer, RoPE, the key/value pages' commits |
+| `src/kernels/recurrent/` | The gated delta rule, prompt and decode, and its cached states' codec |
+| `src/kernels/experts/` | Routing, grouping and the expert passes |
+| `src/kernels/model/` | Hyper-connections, the n-gram embedding; lisa's `qwen4.metal` (embedding, PLE, norms, copies) and `sampling.metal` |
+| `src/kernels/draft/` | lisa's DFlash2 draft: its layers (`dflash.metal`), its verify tree (`tree.metal`) |
+| `src/metal/` | The Metal backend (`metal.m`, the only Objective-C) |
+| `src/core/` | `gpu.h` backend interface, `ops` dispatch helpers (scratch, row tables, projections), `checks` the `LISA_*` switches, `util.h` |
 | `src/gguf/` | GGUF parsing and mapping (one or two shards, Hugging Face cache ids); a safetensors draft |
 | `src/tokenizer/` | Byte-level BPE with the Qwen pre-tokenizer |
-| `src/metal/` | Metal backend (`metal.m`, the only Objective-C) and shared kernels (`common.metal`, `linear.metal`) |
-| `src/models/qwen4/` | The Qwen 4 graph, loading, sessions (`qwen4.c`), its kernels (`qwen4.metal`) and the DFlash2 draft's (`dflash.metal`) |
-| `src/lisa.c`, `include/lisa.h` | The library API: sessions, prefill, single and multi-session MTP decode, chat templates |
 | `src/chat.c` | The turn format as text (`lisa_visible`, `lisa_calls`, `lisa_reply`); it reads only `lisa_info()` |
 | `tests/stub.c` | A scripted stand-in for the engine, linked with `src/chat.c` by the lisa-code and lisa-serve tests |
-| `tools/decode_check.c` | Each session decoded alone against it decoded with others (near ties allowed); aggregate decode speed per group size |
+| `tools/decode_check.c` | Each session decoded alone against it decoded with others, from prompts run apart, joined or restored from captures (near ties allowed); aggregate decode speed per group size |
 
-Another GPU API is another backend folder with its kernels; the core and the model graph do not change.
+Another GPU API is another backend and its kernels; the core and the model graph do not change.
 
 ## Build and run
 
@@ -45,231 +54,213 @@ make                       # build/lisa
 | `-n` | Tokens to generate (default 128) |
 | `-c` | Chat template |
 | `--ctx` | Tokens per session (default: as many as the RAM budget allows, up to the model's 1M) |
-| `--depth` | MTP drafts per verify, 0 to 3 (default 3; one session only) |
+| `--depth` | MTP drafts per verify: `auto` (default) or 0 to 3 |
 | `--draft` | A DFlash2 draft in place of MTP: a Hugging Face cache id (`incoai/Qwen4-35B-A3B-DFlash2`), a directory or a `.safetensors` path |
-| `--kv` | Key/value cache format: `q8` (default), `f16`, `q4` |
+| `--kv` | Key/value cache format: `q8`, the int8 pages (the only one the attention kernels take) |
 | `--debug` | Per-stage checksums |
 | `--prof` | GPU time per kernel |
 
-The RAM budget is physical RAM minus 8 GiB, less the mapped weights. Each session owns its recurrent states, its
-key/value cache and its QSA keys.
+The RAM budget is physical RAM minus 8 GiB, less the weights. Each session owns its recurrent states, its
+key/value pages and its QSA keys.
 
 ## Design
 
-- **Weights:** stored as in the file. Both GGUF shards are mapped and wrapped as no-copy Metal buffers, kept resident by a
-  residency set. There is no conversion and one copy.
-- **Dispatch:** kernels take raw GPU addresses in one small argument block. Every dispatch also carries a row table: the
-  session and position of each row. One forward can therefore mix sessions. Dispatches go to one serial encoder per
-  submission, as Splash encodes: each sees what the ones before it wrote, with no explicit barrier. (A concurrent
-  encoder with a barrier before each dependent dispatch measured 0.1 to 0.2 ms slower a 16-row verify.)
-- **Decode:** the GPU picks each token (`pick`: greedy, or the session's sampler: temperature, top-k, min-p, top-p and
-  an inverse CDF from a uniform hashed from the seed and the position) and writes it where the next forward reads it,
-  so the CPU encodes step *n + 1* while the GPU runs step *n*, sampled or not. Top-k selects by radix select and sorts
-  its candidates; min-p and top-p without top-k look at the best 2048 tokens. When every session is greedy, a target
-  head's rows pick over the whole GPU as Splash's greedy lanes: 16 shards a row (`pickg`), then a simdgroup a row
-  (`pickr`).
-- **Matrix-vector kernel:** one kernel serves every projection of up to 8 rows. It is specialized by function constants
-  (weight type, epilogue, rows per group, rows, K split). Each lane walks its 32-value chunks 8 values at a time: it
-  reads a chunk's block scales once, each 8-value piece of the quants with one wide load, and each row's piece of x once
-  for all the lane's rows. Every (row, token) sum takes its products in the same order whatever the number of rows.
-  Its epilogues fuse:
-  - the hyper-connection RMS norm of the four streams (the down projection norms them itself; the up projection rebuilds
-    the normed values from the raw streams and the norms), SiLU and injection split,
-  - the stream mix,
-  - the residual combine,
-  - the expert SwiGLU.
-- **Decode projections** (up to 16 rows: plain steps, verify rows, the DFlash2 draft) read Splash's GGUF image of
-  each quantized weight, built at load (`repack`): codes and block metadata re-tiled per 64 rows so that a lane's loads
-  are contiguous. BF16 weights (the PLE and QSA indexer projections) take the same image, as Splash's float16 form:
-  each chunk's 16-bit values in a lane's order, decoded to half. As in Splash, a dense step of 1 or 2 rows runs the column tile (a lane a column, each row's sums in
-  registers) and a step of 3 or more the matrix tile (`matmul2d` 16x32x16 on half inputs), K split by Splash's law
-  (the weight bytes in flight under 600 ns of memory latency). Projections that read the same input run as one
-  dispatch of their column tiles in order (`mxf`, as Splash's fused segments): a recurrent layer's `qkvz|ba` and an
-  attention layer's `q|k|v` (`LISA_NOFUSE=1` runs them apart). A hyper-connection mix runs as Splash's: a norm of
-  1024 threads a row (`hcnormq`, Splash's `hyper_connection_norm_quarters`) writes the normed streams in half and the
-  four injection weights, dots in F32 over the F32 copy of the down weight's last 4 rows made at load; the low
-  projection (`mx` MD 1) then runs its 256 columns alone (8 column tiles by 8 K parts, as `gguf_matrix_l_m16`). The
-  up projection's mix (MD 2) rebuilds the normed streams in F32 from the raw ones: read in half, as Splash reads its
-  bf16 ones, it ran 0.07 ms faster a 16-row verify, but moved lisa further from Splash's logits (KL 0.016 to 0.018)
-  and parted decode_check's alone and together paths by 1.1 nats. The draft's MLP runs gate,
-  then up with SiLU of the gate as its epilogue (MD 5, Splash's `gguf_matrix_a` then `_g`), and the PLE key and value
-  read their rows in half. The routed experts (`mxe`, gate and up fused) run
-  Splash's staged tile at every row count: a lane dequantizes its column's group of 32 into threadgroup memory while
-  the next group loads, and one `matmul2d` 16x32x32 multiplies the expert's rows by it. On this machine it streams
-  experts at 430 to 540 GB/s against 360 to 510 for the column tile, even at one row. The expert passes' grids come
-  from the GPU's own tile count (an indirect dispatch, as Splash's), so absent tiles launch nothing. At up to 16 rows the
-  routing takes two passes, as Splash's: each row's top 8 in a threadgroup of its own (`topk`, its route select), then
-  the routes grouped by expert in one threadgroup with atomic counts and cursors (`rgroup`, its group routes); the
-  gate and up pass reads the step's rows in place, with no gather. The shared expert runs in the same
-  passes, as Splash's shared slices: each row gets a ninth route, expert 256, weighted by the sigmoid of its shared
-  gate, whose tiles follow the routed experts' and read the shared expert's own images in its own format (Q8_0 here);
-  the combine then adds the nine routes in route order. This holds wherever the expert passes run on images
-  (`mxe` and `mxe32`) and the shared expert's shapes match a routed expert's; `LISA_SHOLD=1` runs it apart. The router reads its exact F32
-  weights narrowed to BF16 (lossless for these weights, as Splash's narrowing), on 8x8 MMAs with exact fp32 operands
-  (`routerm`, as Splash's float projection: a threadgroup 8 columns of 32 rows, so each weight is read once for all
-  the rows; within 8e-6 of the dot-product router, which `LISA_ROUTEOLD=1` runs). A row's dense sums depend on
-  how many rows its step holds: as in Splash, verified and batched outputs equal serial output to the precision of
-  the tiles, not bit for bit. The images hold a second copy of the quantized weights.
-- **Prompt chunks:** a prompt runs in forwards of up to 2048 rows (`LISA_PROMPT_ROWS`): nearly every expert serves each
-  chunk, so its weights (37 GB in all) are read once per chunk, and a larger chunk reads them less often. Chunks of more
-  than 16 rows take the prompt kernels on the matrix units (Metal 4 tensor operations). As in Splash:
-  - A short prompt (17 to 64 rows) runs its dense projections on the decode matrix tile, in 2 to 4 fragments of 16
-    rows (Splash's `_m32` to `_m64` variants of its matrix tile): each decoded weight group feeds every fragment, so
-    the weights are read once, at up to twice the rate of the int8 tiles at so few rows. The input goes to half
-    precision once (`tohalf`, shared by the projections that read it), the router and shared gate take the decode
-    step's `router` kernel, and the int8 path stands aside. The projections of the hyper-connection mix take the
-    decode step's form, as Splash's decode tiles take a prompt chunk of up to 64 rows: `hcnormq`, the low projection
-    (`mx` MD 1) in fragments, the up projection with its mix (MD 2) a threadgroup row per 16 rows (Splash's
-    `gguf_matrix_u_m16`), and the mix's half copy read by the fused `qkvz|ba` and `q|k|v` (`mxf`); the BF16 indexer key
-    takes `routerm` (Splash's float projection). `LISA_NOSHORT=1` sends these prompts down the long path.
-  - Q8_0 projections (attention, GDN, shared expert, hyper-connection mixes) run on the int8 units (`mmq8`): each
-    input row is quantized once per 32 values (`q8act`, scale max/127, shared by the projections that read the same
-    input), the weights' codes are repacked at first use into planes of 64 columns per 32-value group (`q8pack`), each
-    group's int32 sums fold into fp32 with the two scales, and threadgroups walk 16 row tiles down each column tile.
-    It moves the next-token distribution after a prompt about as far from the exact decode kernels' again as half
-    precision does (mean KL 0.09 against 0.04 over 16 prefixes), as Splash's int8 prefill does. `LISA_NOQ8=1` runs
-    these projections in half precision instead.
-  - Other formats (the routed experts' K-quants) are dequantized to half precision tile by tile, into two stages (one
-    barrier a step), each simdgroup running its own matmul over its rows of the tile; each thread loads the next
-    step's weight bytes into registers while the step's matmul runs.
-  - The routed experts run on the decode step's staged expert tile in tiles of 32 rows (`mxe32`, as Splash's m32
-    expert passes), where their weights have images and gate and up share a format: a threadgroup runs a gate and an
-    up simdgroup on the same 32 columns over all of K, on rows gathered in half precision, and stores silu(gate) up
-    in half precision; the down pass runs two simdgroups on 64 columns, each storing its own in half precision (a
-    full tile straight from its accumulator). An expert's last tile of at most 16 rows runs the 16-row matmul.
-    Elsewhere, or with `LISA_PMM64=1`, 64-row tiles: gate and up in one (`mm64gu`), then the down projection
-    (`mm64h`), in float. `LISA_NOGU=1` keeps gate and up apart, in float.
-  - Hyper-connection mixes run in the projections' stores: the up projection's weights are repacked with the four
-    streams' columns side by side, so its tile writes the mixed stream; the output projection adds itself into the
-    four streams; the norm before the down projection writes that projection's int8 input too and, the normed streams
-    then being read by no one, keeps each row's inverse norm instead of writing them: the up projection's mix norms
-    the streams itself.
-  Routed experts are grouped by expert in tiles of 32 rows (64 for the `mm64` passes; route: threadgroup atomics; the order of an expert's rows
-  changes nothing, each row's sums being its own). Attention (`attnq`) takes 8 rows times the 8 query heads of a
-  key/value head, 64 fused rows, on the matrix units, 32 positions a step with an online softmax in fp32; past 2,048
-  positions each tile walks the union of its rows' QSA blocks (`attlist`), each block masked to the rows that chose
-  it. With the `q8` cache (`attnq8`, and `attns8` for verify steps) the tile stages the raw int8 codes, scales the
-  scores by the keys' per-position scales and stores the probabilities in bf16 times the values', as Splash's tile
-  does; the other formats stage half precision. Both tiles run in Splash's grid order: x the kv head (and split, kv
-  head first), y the tile, so a tile's two kv heads, whose cells share cache lines, run side by side. The gated delta rule
-  runs in three passes as Splash's prompt does: conv, norms and gates for every row at once (`gdnprep`, a threadgroup
-  per key head of a row, its q and k and both its value heads; each tap's row chosen once, the packed rows past a
-  run's first 3, the input type fixed per kernel: `gdnprep16` / `gdnpost16` read bf16 rows), the state recurrence row by row with no barriers
-  (`gdnseq`: a threadgroup carries 16 state rows and stages the bf16 inputs of 16 rows at a time as they are, the next
-  16 loaded meanwhile), then the gated norm (`gdnpost`). The passes hand on q, k, v and the raw outputs in bf16, and
-  where the packed projection takes the int8 path it writes its rows in bf16 too (`LISA_GDN32=1` keeps them in fp32).
-  `gdnprep` and `gdnpost` compile in relaxed math, as Splash's do; no verify row runs them.
-- **MTP:** the MTP block drafts `--depth` tokens, and one target forward verifies them all. The rows' recurrent states are
-  kept, and the states of rejected rows are rolled back. Verify rows take the decode tiles of their row count, so MTP
-  output can drift from serial output late in long outputs, as Splash's does. Drafts pick among the first 131,072 tokens
-  only, half the output head's weights: the byte-level BPE ids are in merge order, so these are the common ones (99.97%
-  of English and code tokens, all common CJK). The drafts are submitted on their own, so the GPU runs them while the
-  CPU encodes the verify forward.
-- **MTP over several sessions** (library, `lisa_decode`): each session keeps its pending draft and the MTP residual row
-  that made it. One step drafts for every session in the same MTP passes and verifies all their rows in one target
-  forward; each session keeps its accepted rows and rolls back the rest. Verify rows stay within the 8 exact matvec rows,
-  so the deepest depth drops as sessions grow: 3 drafts for 1 or 2 sessions, 1 for 3 or 4, none beyond. `tools/decode_check.c`
-  compares each session's tokens with its tokens decoded alone. As Splash's, decode rows are not batch-invariant (the
-  column tile at up to 2 rows, the matrix tile from 3; a DFlash2 tree's order of sums against a plain step's), so a
-  session may part from its tokens alone where two tokens are a near tie: the check accepts a parting whose two tokens
-  lie within 1 nat (`--tie`) by an exact session's logits from the common prefix.
+The kernels of the forward are Splash's, vendored under `src/kernels/` (see NOTICE) and dispatched as Splash plans them. Where lisa and Splash could differ, lisa does
+what Splash does. lisa's own kernels are the glue around them: embeddings and PLE, token picks, the DFlash2 draft and
+its tree, weight repacking.
+They are trimmed copies, so a newer Splash revision has to be compared with them kernel by kernel: the
+hyper-connection norm and the sparse attention split had both changed since the first copy. Not ported: Splash's
+sharded block selection for long contexts (`block_indexer_select_hist` and the kernels after it).
+
+- **Joined prompts:** `lisa_append_joined` runs the prompts of up to 8 sessions in one forward of at most
+  `LISA_PROMPT_ROWS` rows, as Splash's scheduler does. Each session's rows are one run of the batch, with its own
+  recurrent state, pages and, where asked, a state captured inside the forward. `lisa_joins` says which prompts can: they
+  need the DFlash2 draft, more than 16 tokens and a context of at most 2048.
+
+- **Weights:** both GGUF shards are mapped. At load every quantized projection is re-tiled into Splash's GGUF image
+  (`repack`: codes and block metadata per 64 rows, so a lane's loads are contiguous), which is what every tile reads.
+  The first shard's remaining tensors (about 1 GB: the token embedding, norms, routers, float projections) are copied
+  to scratch and the shard then leaves the GPU's residency set (`relocate`, `gpu_file_drop`), so its 22 GB are not
+  wired twice. The PLE table (11.5 GB, the second shard) is not wired either: a forward reads 16 of its rows per
+  token, which the host gathers from the mapped file into scratch when the forward's submission is queued
+  (`ple_gather`, a `gpu_precommit` job: every earlier submission has completed by then, so the tokens the GPU picked
+  or a tree laid are there). Resident memory is the images and the sessions: 39 GB wired for one session of the
+  default context on a 128 GB machine, against 73 GB with both files resident. The files' pages stay in the page cache, which the system may reclaim; the table's
+  are read ahead at load.
+- **Kernels:** compiled at run time from their Metal sources, embedded in the library as text (no metallib; without
+  comments, DEFLATE-compressed): a library a source file, built at the first dispatch of one of its kernels, so a
+  kernel nothing dispatches is never compiled; Apple's shader cache keeps them across runs. `make kernels` compiles
+  them all offline, for errors at build time.
+- **Dispatch:** kernels take raw GPU addresses. Every dispatch of a forward carries a row table: the session and
+  position of each row, so one forward can mix sessions (up to 8 lanes of 16 rows each, Splash's ABI).
+  Dispatches go to one serial encoder per submission: each sees what the ones before it wrote. A residency heartbeat
+  keeps the weights resident between requests.
+- **Decode forward** (plain steps and MTP verify rows up to 16 rows; DFlash2 trees up to 16 rows a lane, 128 a step):
+  - Dense projections: the column tile at 1 or 2 rows (`gguf_column_*`), the matrix tile from 3 (`gguf_matrix_*_m16`),
+    K split by Splash's laws; projections that read the same input run fused (`*_fused`: a recurrent layer's
+    `qkvz|ba`, an attention layer's `q|k|v`). A step of 65 to 128 rows runs the matrix tile in two row groups, its
+    segments apart.
+  - Hyper-connections: `hyper_connection_norm_quarters` / `combine_norm_quarters` norm the four streams and write the
+    injection weights; the low and up projections (`_l`, `_u`) mix the streams.
+  - Experts: `moe_route_select_f32` (each row's top 8), `moe_group_routes_verified` (routes grouped by expert into
+    tiles of 8 rows up to 8 rows, 16 up to 16; a wider step's rows are gathered by route, `moe_gather_rows`, onto
+    8-row tiles up to 32 rows and 32-row tiles past them), then both expert passes in one dispatch up to 64 rows
+    (`moe_expert_gguf_m*_chained`: the down threadgroups start beside the gate/up pass's last ones; past 64 rows
+    `_gate_up` then `_down`) on a grid the GPU counts itself (indirect dispatch), the shared expert as a ninth route,
+    and `moe_combine`.
+  - Recurrent layers: `verify_gdn_fused` runs every row from the session's state and its tape without replaying a
+    path; the kept path folds into the state at the start of the next forward. Its threadgroups hold sixteen
+    simdgroups (`_sg16`) where each of the 32 value heads of every lane has a GPU core of its own, else eight.
+  - Attention: int8 key/value pages (`attention_q8_*`), a per-position scale per head; QSA selects blocks through
+    pooled indexer keys (`block_indexer_*`) past 512 blocks.
+  - Picks: the GPU picks each row's token (`pick`, or `pickg` / `pickr` when every session is greedy) and writes it
+    where the next forward reads it, so the CPU encodes step *n + 1* while the GPU runs step *n*.
+  As in Splash, a row's sums depend on how many rows its step holds (column tile, matrix tile, tree order): batched
+  and verified outputs equal serial output to the precision of the tiles, not bit for bit.
+- **Prompt forward** (more than 16 rows, one session): chunks of up to 2048 rows (`LISA_PROMPT_ROWS`), activations in
+  bf16 as Splash's Qwen 4 prefill. Dense projections take the prefill tiles (`gguf_prefill_*`; the decode matrix tile
+  in fragments for short chunks), experts the 32-row expert tiles on rows gathered by route (`moe_gather_rows`), the
+  recurrent layers three passes (`prefill_gdn_prepare`, `_scan`, `_gate`). Key/value pages are content-addressed:
+  a prompt that starts like a cached one shares its pages (the prefix cache).
+- **MTP:** the MTP block (`blk.40`) drafts up to 3 tokens and one target forward verifies them; rejected rows' states
+  roll back (`q4_restore`). Over several sessions (`lisa_decode`) one step drafts for every session and verifies all
+  their rows in one forward of at most 16 rows and 8 lanes, so the depth drops as sessions grow: 3 drafts up to 4
+  sessions, 2 for 5, 1 up to 8, none beyond.
+- **Auto depth** (`lisa_config.mtp` 0, the default): each step runs the depth with the most expected tokens per
+  second, from each session's decayed acceptance and the measured wall of a step of that shape. Depth never changes
+  the tokens.
 - **DFlash2** (`--draft`, `lisa_config.draft`): a block-diffusion draft of 5 layers (`incoai/Qwen4-35B-A3B-DFlash2`,
-  as Splash runs it) drafts 7 tokens in one pass over a block of 8 rows, the pending pick and 7 mask rows, at the
-  positions the target verifies them at. It reads the target: every target forward copies the mixer input of the
-  layers after 19, 23, 27, 31 and 35 (`dcap`); the rows the session keeps go through the draft's context projection and
-  norm into each draft layer's keys and values, a ring of the session's last 2048 positions (`q4_commit`: the prompt's
-  last 2048 rows, then each step's kept rows). A draft layer is two-tap dynamic convolutions around a causal attention
-  over the ring and the block, and an MLP (`q4_draft`, `dflash.metal`). The target's own head scores the 7 proposal rows
-  over Splash's token subsets: the tokens below 95,744 (every Latin-script and code token) or, while one of the last 64
-  tokens lies past them, below 148,288 (CJK too), and the special tokens from 248,000 on. Each row keeps its 16 best
-  tokens (`dtop16`, sharded over 32 threadgroups a row and merged, as Splash's), and the candidate selector traces the
-  greedy chain (`dchain`): from the pending pick, each position takes the candidate of the highest logit plus the edge
-  from the token before it (a product of the two tokens' codes and the position's selector row). At load, as Splash
-  does, every projection is quantized to af4g64 (MLX's affine 4-bit format: a half scale and bias per 64 values, image
-  type 40), the context projection and k, v included, and its other tensors copied; its file is then unmapped
-  (`LISA_DRAFTQ8=1`: Q8_0 throughout). Every projection runs on the matrix tile from rows in half: the block's, its
-  head included, and the context commit's, up to 64 rows at a time (a prompt's in 64-row parts), each layer's k and v
-  in one fused pass.
+  as Splash runs it, its projections quantized to af4g64 at load) proposes 7 tokens in one pass from the target's own
+  hidden rows, which every target forward captures (`dcap`) and the kept rows commit to the draft's context, a ring
+  of the session's last 2048 positions (`q4_commit`). A cycle runs wholly on the GPU:
+  - `q4_draft` runs the block; `dtop16`, `dedge` and `dtree` grow a tree of its candidates (and a prompt-lookup
+    chain, `dlook`) best first by estimated acceptance, 2 to 16 rows, the size chosen beforehand from the last tree's
+    expected gains and the measured cost of a cycle of each size.
+  - one target forward verifies the tree: a header beside the row table gives each row its ancestors, which its
+    attention, PLE n-grams and convolution follow.
+  - `dwalk` follows the target's picks down the tree; the kept path's K/V and indexer keys are committed, its rows go
+    to the draft's context, and the next block is drafted: 1 to 16 tokens a cycle.
 
-  A step verifies a tree of the block's candidates in one target forward, as Splash's selector grows one
-  (`draft_select_tree`): `dedge` scores each position's 16 candidates after each candidate of the position before,
-  and `dtree` grows the tree from the pending pick best first by a row's estimate, the product of its path's steps (a
-  candidate's score softmaxed over the 16 after its parent, times the 16's share of the draft's distribution), never
-  through a turn end. Rows go in preorder, children likeliest first. Each row lives in its own cell after the pending
-  pick's, at the position of its depth: a header beside the row table (`TON` in common.metal) gives each row its
-  ancestors, which its attention, PLE n-grams and convolution follow. As in Splash, a verify keeps no state per row:
-  each recurrent layer keeps its rows' inputs and their k, v and gates (a tape, two that alternate), and `gdnt`
-  (Splash's verify_gdn_fused) runs the tree's rows from the session's state without replaying any path: a simdgroup a
-  row transforms its query up its path into the coefficients of its path's values, then one pass over the state (a
-  thread a half state row, in registers) gives every row's output (fp32, within 3e-6 of the replay, which
-  `LISA_GDNOLD=1` runs). The kept path the walk leaves folds into the states at the start of the next verify's `gdnt`,
-  in the same registers before its scan (Splash's pending tape), so a step reads and writes each state once; anything
-  else that reads the states first folds it alone (`gdnfold`, every layer in one pass). The
-  target's picks walk down the tree (`dwalk`) while a child holds the pick; the kept path's cells move into
-  consecutive cells (K and V, then its QSA keys pooled in order, which a tree defers: every layer's in one `ixkey`
-  pass, as Splash's block indexer commit), its rows go to the draft's
-  context, and the next block is drafted: 1 to 16 tokens a step. As in Splash the whole cycle runs on the GPU, its
-  size (2 to 16 rows, `Q4_VROWS`) chosen beforehand: the one with the most tokens per second, from the last tree's
-  expected gains and the measured wall of a cycle of each size, and no more rows than the session's client still takes
-  (`lisa_max_len`, its max_tokens: Splash sizes a lane's tree by its request's tokens left). A verify leaves the session
-  as it was, so the next cycle's verify is submitted before the host reads this one's tokens (`q4_dverify`, then
-  `q4_dfinish`), except past the session's last token: a request that ends leaves the GPU idle for the next one's
-  prompt, as Splash's (a verify past the end cost the next request ~13 ms before its first token). Verify rows
-  take the matrix tile, so the output matches serial output to its precision, not bit for bit; with
-  `LISA_MXONLY=1` (the matrix tile at every row count, for tests) it equals serial output, trees included. Past
-  2,052 positions a tree row's QSA selection always takes the blocks the tree reaches, as their pooled keys wait for
-  the kept path. Beside the draft's candidates the tree takes a prompt-lookup chain, as Splash's (`LookupIndex`):
-  the tokens that followed the latest earlier occurrence of the last three tokens (searched 16,384 positions back),
-  each step estimated by the match's length (0.45 for three tokens to 0.9 from twelve); a chain token that is one of
-  its parent's draft candidates joins that row, and chain rows may run past the draft's 7 positions, to depth 15.
-  `LISA_NOLOOKUP=1` turns the chain off. `LISA_NOTREE=1`
-  verifies the greedy chain (`dchain`) instead. A lone session decodes this way; several decoded together run plain steps whose rows also feed
-  the draft. Prompts skip the MTP block, so they process faster than with MTP.
-- **Auto depth** (`lisa_config.mtp` 0, the default): each step runs the depth with the most expected tokens per second.
-  Expected tokens sum, over the sessions, 1 + c0 + c0 c1 + ..., where c_i is the session's decayed acceptance of draft
-  index i given the earlier ones were accepted. The cost is the smoothed wall of a step of that many sessions at that
-  depth, measured between steps; a depth measured fewer than 3 times is tried first. Depth never changes the tokens.
+  **The draft runs ahead:** a cycle's last submission is its tail, the next cycle's draft layers for the same lanes
+  (`q4_dahead`, Splash's `encodeDraftAhead`), from the pending pick and the position each lane's walk leaves on the
+  GPU, which runs them while the host takes the cycle's results and plans the next. The next cycle continues the
+  tail where the same sessions sit in the same lanes as the cycle left them and nothing was submitted since: its
+  draft step is then the head and the proposals alone.
+
+  **The verify is cut at its host step:** the per-layer embeddings' rows are gathered by the host from the tokens
+  the trees chose, so the host must see the trees' submission done. The verify's first block is a submission of its
+  own, which the GPU runs while the host gathers (`gpu_pre_after`; Splash runs the same dispatches beside its host
+  step); the rest follows it. It removes 0.2 ms of idle GPU a cycle.
+
+  **What teaches the row choice:** measured and warmup cycles do not (Splash's `forcedStep`), and the context cost
+  learns from a cycle's whole call, as the tables are timed, less the wait for a prompt before it. Rows past a
+  lane's tree are in no lane and route through no expert (`moe_group_routes_verified`'s lane rows, which `dtree`
+  writes).
+
+  **Comparing with Splash:** `LISA_DLIST=FILE` writes every dispatch in order (with `--prof`, its GPU time), as
+  `decode-profile --dispatch-list` does; `LISA_DSTEP=1` prints each cycle's rows, expected and kept tokens, time and
+  context cost, as its `--step-log on` does; `LISA_DSPAN=1` prints where the GPU idles between a cycle's commands. See Checks.
+
+  **Several sessions draft together:** a cycle takes up to 8 lanes, a session's tree each, verified in one forward
+  (`q4_dbegin`, `q4_drafts`, `q4_dlane` per session, `q4_dverify`, `q4_dfinish`). The lanes' draft blocks run as one
+  batch of 8 rows a lane, as Splash's draft step does, from one vocabulary subset (the widest a lane needs). The
+  cycle's rows come from the lanes' pooled chances, as Splash's `StepCosts::choose`: every lane its anchor,
+  then the pool's best chances a row each, whichever lane holds them, up to the step with the most expected
+  tokens per millisecond, a lane 16 rows at most and the step 128. The price is a table for each lane count, measured
+  at start as Splash's (`sc_measure`: forced steps at the first and last rows of each class of kernels, from prompts of
+  one token that each lane repeats, so every start times the same text and the same experts; the median of three
+  replays; a draft's block a lane is measured at both lane caps, 8 and 16 rows, and the difference is what a step
+  with a lane past 8 rows costs more; a server of 8 sessions spends about 12 s on its eight tables). The tables are kept in
+  `~/.cache/lisa/steps-<hash>.txt` for later starts of the same model, draft, key/value format and context, as
+  Splash keeps its own: a start that recalls them times the one-lane table's largest step, and measures them all
+  again where the table is more than a fifth above it. That choice, made from the last cycle's chances, fixes only the step's rows: the
+  lanes take them by the estimates of the trees this cycle drew, the largest first (Splash's `draft_verify_rows`).
+  One submission grows the lanes' trees whole (`q4_dgrow`, a threadgroup a lane), allots the rows in a kernel and
+  lays the trees at their rows (`q4_dlay`). The forward needs only the step's rows and the most a lane may take (8, or
+  16 where the choice gives a lane more than a draft's block); the host reads each lane's rows (`q4_drows`) while the
+  verify's first block runs. The trees are laid in a submission before the verify's, whose host work at its
+  submission reads what they wrote. `lisa_decode` runs 2 to 8 sessions this way;
+  with more, the step is MTP's verify, whose kept rows still feed each session's draft context, so a session drafts
+  well again as soon as it has room.
+  A session with `lisa_exact` runs plain steps.
 - **Sessions:** a fork copies what its source's length uses, not its whole context. `lisa_save` writes a session to a
-  file (the fixed states, then each layer's cells up to its length) and `lisa_restore` reads it back, in this process
-  or a later one with the same model and cache format.
+  file and `lisa_restore` reads it back, in this process or a later one with the same model; with a draft loaded the
+  snapshot holds the draft's context ring too.
 - **QSA:** blocks of 4 positions get a pooled indexer key. A row with more than 512 earlier blocks attends to its 512
-  best-scoring blocks plus its own block; up to that point, attention is dense and exact. A prompt scores its blocks
-  as Splash's indexer does (`ixscore8`): tiles of 8 rows by 32 blocks, queries and pooled keys in bf16, every head's
-  dot products one matmul; a decode or verify row scores in fp32 (`ixscore`). `ixtop` selects with Splash's radix
-  pass, 11 bits at a time with a prefix sum threshold. The chosen blocks are listed
-  in block order, so the attention sums them in the same order on every run. A decode row's attention splits its
-  positions (up to 2,053) in chunks of 256 over threadgroups, whose partials `attnc` combines in chunk order: a row
-  alone at 9,000 positions no longer walks its positions in one threadgroup.
-  A verify step of 2 to 16 rows at 1,024 positions or more splits its attention as Splash's does. `attlist` lists the
-  history blocks (before the tree's anchor) that any row of an 8-row tile selects, with a bit for each row. `attns`
-  runs the tile's 64 fused query rows on the matrix units over 32 splits of that list, each of at least 48 blocks
-  unless that leaves fewer splits. `attnr` adds each row's own positions from the anchor (the tail of its selection,
-  through the tree's cells), combines the splits in order and applies the gate. `LISA_ATTROW=1` restores the
-  per-row chunks.
-- **Key/value cache formats:**
+  best-scoring blocks plus its own; up to that point attention is dense and exact.
 
-  | `--kv` | Storage |
-  | --- | --- |
-  | `f16` | F16 |
-  | `q8` | int8, one FP32 scale per key/value head and position (Splash's INT8 pages) |
-  | `q4` | int4, F16 scale per 32 values |
+## Checks
 
-  `q8` decodes as fast as `f16` with the same answers in half the memory; `q4` halves it again for many or very long
-  sessions. FP4 brings no speed on Apple GPUs (no FP4 hardware) and 2-bit caches lose quality, so neither is offered.
+- `make test` (from the repository root): lisa-cli, lisa-code and lisa-serve against the stub engine, no model needed.
+- `make check`, then `./build/decode_check [-n tokens] [--draft id]`: each session decoded alone against the same
+  session decoded in groups of 2, 3, 4 and 8, and the aggregate speed of each group. A session may part from its
+  tokens alone where two tokens are a near tie (`--tie`, 1 nat, 2 with `--draft`, by the logits of an exact session that decodes the
+  common prefix a row at a time). A few positions are unstable: the tiles alone move their two tokens by more than
+  a nat. The check passes a parting there when a second referee, which takes the prefix in a prompt forward, calls
+  it a tie or prefers the other token.
+- `make kernels`: every Metal source compiled offline.
 
-Activations and recurrent states are F32.
+Switches for measuring and comparing, read once at load (`src/core/checks.h`); none is needed in normal use:
+
+| Variable | Effect |
+| --- | --- |
+| `LISA_DSTAT=1` | A run's draft statistics at exit: tokens a cycle, time per cycle size, a cycle's phases |
+| `LISA_DSTEP=1` | A line a cycle: rows, expected and kept tokens, times (Splash's `--step-log on`) |
+| `LISA_DSPAN=1` | Where the GPU idles between a cycle's commands |
+| `LISA_DLIST=FILE` | Every dispatch in order, with `--prof` its GPU time (Splash's `--dispatch-list`) |
+| `LISA_VLOG=FILE` | Every kept verify row's logits (position, row, depth, the cycle's rows), to compare with another engine's on the same ids |
+| `LISA_FORCE=FILE` | Token ids that verify walks follow in place of the target's picks |
+| `LISA_TREEN=N` | N rows a lane every cycle, so runs are comparable |
+| `LISA_NOTABLE=1` | No step cost tables: a cycle takes a draft's block a lane |
+| `LISA_NOSTEPCACHE=1` | The tables are measured at every start and not kept |
+| `LISA_SSTAT=1` | `lisa serve`: where each pass of its loop spends its time |
+
+## Precision
+
+Verify rows, batched rows and serial rows take different tiles, so their logits differ slightly, as Splash's do.
+Measured on one 160-token output (teacher-forced on the same ids):
+
+| Compared | Mean KL | Worst |
+| --- | --- | --- |
+| lisa row by row vs Splash's 8-row verify | 0.006 | 0.10 |
+| lisa row by row vs lisa in kept chunks of 2 to 16 rows | 0.006 to 0.013 | 0.10 to 0.24 |
+| lisa row by row vs lisa's draft trees | 0.001 to 0.015 by prompt | 1.2 |
+| Splash vs itself, its prefill ending 8, 32 or 56 tokens later | 0.012 to 0.028 | 0.33 to 1.5 |
+| Splash vs itself, int8 against bf16 key/value pages | 0.015 | 0.99 |
+
+The worst cases are the same two positions in every row of the table (tokens 113 and 151 of that output): the
+model's next-token distribution there turns on differences the size of the tiles' rounding, in Splash as in lisa.
+They are not errors of a path; no path is the reference at such a position.
+
+The gap between a position's two best tokens, which decides a parting, moves more than the KL suggests. On three
+160-token outputs, between Splash's own prefill ends and key/value formats it moves by 0.5 nats on average and by
+more than 1 nat at 19 to 23 positions of 153 (2.3 to 3.8 at most); between lisa's draft trees and its rows one at a
+time, by 0.25 to 0.38 on average and by more than 1 nat at 4 to 10 positions (1.4 to 2.2 at most). Hence
+`decode_check`'s 2 nats with a draft.
+
+## What was tried and not kept
+
+- **Dense Q8_0 projections at 4 bits** (af4g64 images, as the draft's): 9% less GPU time a cycle (14.7 against
+  16.2 ms at 8 rows), but mean KL 0.077 against the stored weights, top-1 agreement 88%, next-token NLL 1.329
+  against 1.263 over 256 positions. Splash reads the weights as stored; so does lisa.
+- **16-row expert tiles below 9 rows:** the same GPU time as 8-row tiles (15.7 ms either way at 8 rows).
+- **A disk cache of the weight images:** a warm load takes 2.0 s, of which re-tiling the images is 0.7 s and the
+  move out of the first shard 0.3 s (the rest: step cost measurement 0.4 s, warmup 0.5 s). A cache would save at
+  most 1 s a load for 22 GB of disk, and a cold load reads 22 GB either way.
+- **Fusing the small per-layer kernels** (route select, group routes, combine, the stream norms): together 1.3 ms of
+  a 16.7 ms cycle at 6 to 8 us a dispatch; merging two of the five per layer would save about 0.2 ms (1%), within
+  run-to-run noise, and fork the vendored kernels.
 
 ## Limits
 
+- Sustained decoding throttles: a lone session's 215 tok/s falls to 160 to 180 tok/s after five minutes of
+  continuous decoding on an M5 Max, and stays there.
 - No images yet: the model ships a vision projector (`mmproj`), which lisa-core does not run.
-- A step of more than 8 sessions without drafts keeps the logits of its last 8 only: the others decode greedily, and may end
-  a turn that `lisa_min_len` holds open.
-- `lisa run` drafts with MTP for one session only; the library drafts for up to 4 sessions decoded together.
-- With a DFlash2 draft, only a session decoded alone drafts. Snapshots then also hold the draft's context ring (its
-  keys and values of the last 2,048 positions), so a restored session drafts as well as the one saved. Its trees keep about as many tokens a
-  step as Splash's (code: 4.3 to 5.5), but a step costs more: a verify of 8 rows takes 16.1 ms of GPU time against
-  12.4 ms for Splash, and rows past 8 add about 0.8 ms each (16 rows: 22.5 ms, against 15.6 ms), mostly the experts
-  they route (about 32 distinct experts a layer at 8 rows, 53 at 16, at 130 to 160 us a layer for 32) and the
-  per-row recurrent states, so trees stay at about 8 rows. A cycle adds about 2.3 ms of draft and bookkeeping. Splash also proposes prompt-lookup chains beside the draft's
-  tree.
+- A step of more than 8 sessions without drafts keeps the logits of its last 8 only: the others decode greedily, and
+  may end a turn that `lisa_min_len` holds open.
+- Decode reads about 5 GB of weights a cycle and is bound by memory bandwidth: a cycle of 8 rows takes about 15 ms,
+  one of 16 rows about 18 ms.
+- Splash's stream norm kernels (`hyper_connection_norm_streams*`, about 0.08 ms a cycle less than the quarters
+  kernel) are not ported: a first port gave wrong output on a 14-row forward.
+- Benchmark on a cool machine: after minutes of back-to-back runs the same binary prefills at half its speed.
 - The pre-tokenizer approximates Unicode letter and number classes outside ASCII.

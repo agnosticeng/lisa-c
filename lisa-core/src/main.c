@@ -35,7 +35,9 @@ int MAIN(int argc, char **argv) {
     c.sessions = ns;
     double t0 = now();
     if (lisa_load(&c)) die("%s", lisa_error());
-    double t1 = now(), t2 = 0;
+    double t1 = now(), t2 = 0, c2 = 0;
+    const double c1 = gpu_compile_s; // the load's compiles are not the prefill's
+    long first = 0; // the first step's tokens
     fprintf(stderr, "loaded in %.2f s: %d session%s\n", t1 - t0, ns, ns > 1 ? "s" : "");
     int sess[MAXS], live[MAXS], got[MAXS], ptot = 0, cap = 1 << 20, *tok = malloc(sizeof(int) * cap);
     for (int s = 0; s < ns; s++) {
@@ -54,7 +56,7 @@ int MAIN(int argc, char **argv) {
         for (int s = 0; s < ns; s++) if (live[s]) { idx[m] = s; ss[m++] = sess[s]; }
         if (!m) break;
         if (lisa_decode(m, ss, NULL, out, nout)) die("%s", lisa_error());
-        if (!steps++) { t2 = now(); if (gpu_prof) fprintf(stderr, "\nprefill and first step:\n"); gpu_report(gpu_prof); }
+        if (!steps++) { t2 = now(); c2 = gpu_compile_s; if (gpu_prof) fprintf(stderr, "\nprefill and first step:\n"); gpu_report(gpu_prof); }
         for (int j = 0; j < m; j++) {
             int s = idx[j];
             for (int k = 0; k < nout[j] && live[s]; k++) {
@@ -65,6 +67,7 @@ int MAIN(int argc, char **argv) {
                 if (ns == 1) { char b[256]; fwrite(b, 1, lisa_piece(t, b, sizeof b), stdout); fflush(stdout); }
             }
         }
+        if (steps == 1) for (int s = 0; s < ns; s++) first += got[s];
     }
     double t3 = now();
     long total = 0;
@@ -75,8 +78,10 @@ int MAIN(int argc, char **argv) {
         for (int i = 0; i < got[s]; i++) { char b[256]; fwrite(b, 1, lisa_piece(outs[s * (ngen + LISA_STEP) + i], b, sizeof b), stdout); }
     }
     if (gpu_prof) gpu_report(steps - 1);
-    // prefill time ends with the first step, which waits for the prompts; decode speed counts the steps after it
-    fprintf(stderr, "\nprefill %d tok %.1f tok/s, decode %ld tok in %d steps, %.2f tok/s aggregate\n", ptot, ptot / (t2 - t1),
-            total - ns, steps - 1, (total - ns) / (t3 - t2));
+    // prefill time ends with the first step, which waits for the prompts; decode speed counts the steps after it and
+    // their tokens (a draft's first step yields several a session); both
+    // without the time compiling kernels, reported apart
+    fprintf(stderr, "\nprefill %d tok %.1f tok/s, decode %ld tok in %d steps, %.2f tok/s aggregate, kernels compiled in %.2f s\n",
+            ptot, ptot / (t2 - t1 - (c2 - c1)), total - first, steps - 1, (total - first) / (t3 - t2 - (gpu_compile_s - c2)), gpu_compile_s);
     return 0;
 }

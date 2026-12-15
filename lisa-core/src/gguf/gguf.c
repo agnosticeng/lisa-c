@@ -56,6 +56,7 @@ const uint8_t *kv(const char *k, int *ty) {
 }
 int64_t kvi(const char *k) { int ty; const uint8_t *v = kv(k, &ty); int64_t r = 0; memcpy(&r, v, vsz[ty]); return r; }
 const uint8_t *kva(const char *k, uint64_t *n) { int ty; rp = kv(k, &ty); rp += 4; *n = u64(); return rp; }
+Ten *tn_at(int i) { return i >= 0 && i < nten ? &ten[i] : NULL; }
 Ten *tn(const char *fmt, ...) {
     char s[64]; va_list v; va_start(v, fmt); vsnprintf(s, 64, fmt, v);
     for (int i = 0; i < nten; i++) if (!strcmp(ten[i].name, s)) return &ten[i];
@@ -165,4 +166,3 @@ int st_open(int f, const char *id, const char *prefix, char *cfg, size_t ncfg) {
     }
     return added;
 }
-long json_num(const char *s, const char *key) { return s ? jnum(s, s + strlen(s), key) : -1; }

@@ -1,0 +1,6 @@
+Write notes.js, a note keeper for Node with no dependencies. `node notes.js add TEXT` adds a note and `node notes.js list` shows them. Notes are kept in the JSON file named by the NOTES environment variable (a missing file holds no notes). Each note has an id (1, 2, 3...), a text and a created time. Two decisions for this project: ids are never used twice, even after a note is gone, and times are always UTC with seconds precision, like 2026-01-31T09:05:00Z.
+Add `rm ID`, which removes a note. All commands of this project print one JSON object per line on stdout and never prose: list prints one line per note, add and rm print the note concerned. An unknown id prints an object with a field error on stdout and exits with status 1. Make the existing commands follow this too. Also, every change to this project adds one line to CHANGELOG.md, starting with "- ", the newest first.
+Add `edit ID TEXT`, which changes the text of a note and records when in a field named updated.
+A decision: notes are never taken out of the file any more. rm only sets a field named deleted to the time it was removed, and for every other command a deleted note does not exist.
+Add `search WORD`, which finds the notes whose text contains the word, ignoring case.
+Add `pin ID` and `unpin ID`, which set the field pinned of a note to true or false. Pinned notes come first in list.

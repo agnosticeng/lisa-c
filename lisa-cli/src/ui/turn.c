@@ -25,7 +25,7 @@ static double t_think;
 static long tok_now;
 static const char *spin[10] = {"·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"};
 
-static int main_turn; // the main agent is in a turn (smart-mode loops have none)
+static int main_turn; // the main agent is in a turn (the loops beside it have none)
 
 void ui_turn(const char *who) {
     if (who) return;
@@ -135,7 +135,6 @@ void ui_prefill(int n, double sec) {
     fit(&f, r.p, r.n, cols() - 1);
     lrow(f.p);
     lrow("");
-    plan_rows();
     int col;
     box_rows(&(Buf){0}, 0, NULL, 0, 0, 0, 1, &col);
     live_show(Ln - 1, 0);
@@ -214,7 +213,6 @@ static void turn_draw(double t) {
     fit(&r, s.p, s.n, W);
     lrow(r.p);
     if (Ln) lrow("");
-    plan_rows();
     Buf ta = {0}; // the input box stays under the turn, with what was typed ahead
     clean(&ta, bstr(&typeahead), typeahead.n);
     int col;

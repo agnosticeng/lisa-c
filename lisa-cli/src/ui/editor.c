@@ -139,10 +139,9 @@ static void complete(Buf *b, size_t *cur, const Pop *p, int sel) {
 
 static void status_row(Buf *r, int W, int armed, int help, int running) {
     Buf right = {0};
-    bprintf(&right, GREY "%s", S.mode ? S.mode : "classic");
     int max = S.ctx ? S.ctx : 0;
-    if (max && ctx_used) bprintf(&right, FAINT " · " GREY "ctx %d%% (%.1fk/%dk)", (int)((long)ctx_used * 100 / max), ctx_used / 1000.0, max / 1000);
-    else if (max) bprintf(&right, FAINT " · " GREY "%dk context", max / 1000);
+    if (max && ctx_used) bprintf(&right, GREY "ctx %d%% (%.1fk/%dk)", (int)((long)ctx_used * 100 / max), ctx_used / 1000.0, max / 1000);
+    else if (max) bprintf(&right, GREY "%dk context", max / 1000);
     char rb[24];
     if (last_pf_rate > 0) bprintf(&right, FAINT " · " GREY "prefill %s tok/s", rfmt(rb, last_pf_rate));
     if (last_tps > 0) bprintf(&right, FAINT " · " GREY "decode %s tok/s", rfmt(rb, last_tps));

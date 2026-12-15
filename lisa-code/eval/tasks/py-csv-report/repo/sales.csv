@@ -1,0 +1,6 @@
+date,region,product,amount
+2026-01-03,North,"Widget, large",120.50
+2026-01-04,South,Gadget,80
+2026-01-04,North,Gadget,
+2026-01-05,East,"Widget, small",15.25
+2026-01-06,South,"Gizmo ""Pro""",200

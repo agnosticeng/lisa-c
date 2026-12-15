@@ -1,0 +1,1 @@
+Implement FromStr and Display for Duration in src/lib.rs as the doc comments describe, with no new dependencies, and add unit tests (cargo test). Errors: an empty string is Empty, a number that does not parse is BadNumber, a unit that is not d/h/m/s (or missing) is BadUnit, and a total that does not fit in u64 is Overflow.

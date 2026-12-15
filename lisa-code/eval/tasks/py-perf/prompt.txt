@@ -1,0 +1,1 @@
+dedupe.py is far too slow on our 200,000-record exports (find_duplicates takes minutes). Make both functions fast on large inputs without changing their results.

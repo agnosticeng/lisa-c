@@ -1,0 +1,10 @@
+Create common.py with the exception QuoteError, then add quote(weight_g, country, express=False) to carriers/alpha.py: the price of a parcel in cents. Read the whole tariff first, its notes are spread over the file. Rules for this project: amounts are integer cents and never pass through a float; whatever cannot be quoted raises QuoteError (a weight that is not a positive int included) and its message starts with the carrier's name, a colon and a space; options are keyword-only arguments; every change adds one line, starting with "- ", at the top of CHANGES.md.
+Do the same for carriers/bravo.py. Each carrier has its own notes: read the whole file.
+Now carriers/coral.py.
+New rule for all carriers, the existing ones and those to come: country is accepted in any letter case and with spaces around it.
+Now carriers/delta.py.
+I changed my mind about the messages of QuoteError: the carrier's name is now written in capitals there, for every carrier. The rest of that rule stays.
+Now carriers/ember.py.
+And carriers/fjord.py.
+Add compare.py with cheapest(weight_g, country, express=False): the pair (carrier name in lower case, cents) with the lowest price, leaving out the carriers that refuse; on equal prices the first in alphabetical order. When every carrier refuses it raises QuoteError, with ALL in place of the carrier's name.
+Add the command `python3 quote.py WEIGHT COUNTRY [--express]`, which prints the cheapest carrier, a tab and the price in units with two decimals, like 12.50. On a QuoteError it prints the message on stderr, nothing on stdout, and exits with status 3.

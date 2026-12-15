@@ -1,0 +1,23 @@
+The user wants a greeting changed. Let me look first.</think>I will read the file.
+<tool_call>
+<function=read>
+<parameter=path>
+hello.txt
+</parameter>
+</function>
+</tool_call>
+<tool_call>
+<function=edit>
+<parameter=path>
+hello.txt
+</parameter>
+<parameter=old_string>
+hello world
+</parameter>
+<parameter=new_string>
+hello undo
+</parameter>
+</function>
+</tool_call>
+----
+Done.

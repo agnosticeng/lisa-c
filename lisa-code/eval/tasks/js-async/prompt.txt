@@ -1,0 +1,1 @@
+npm test fails: report.js returns empty or wrong results. Fix src/report.js. Also: an unknown currency must make totals reject with an Error whose message contains the currency, and an unknown user must make totals reject too (do not silently skip it). Fetch the users' orders concurrently, not one after the other.

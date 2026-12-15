@@ -1,4 +1,4 @@
-# `lisa` alone in a pseudo-terminal: pick a command, a model and a mode with the keyboard, then check what runs.
+# `lisa` alone in a pseudo-terminal: pick a command and a model with the keyboard, then check what runs.
 # usage: launcher.py <lisa> <home> <keys...> ; prints the output with escape sequences removed
 import os, pty, re, select, sys, time
 lisa, home, keys = sys.argv[1], sys.argv[2], sys.argv[3:]

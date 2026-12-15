@@ -8,7 +8,7 @@
 #include <lisa.h>
 
 typedef struct {
-    const char *model, *mode;    // the model's name; the context mode (classic or smart)
+    const char *model;           // the model's name
     const char *cwd, *where;     // the directory as shown; the workspace line (branch, sandbox)
     const char *wd;              // the absolute working directory, for @ path completion
     int ctx;                     // context tokens per session
@@ -39,15 +39,5 @@ void ui_prefill(int tokens, double seconds);   // a prefill of this many tokens 
 void ui_decode(int tokens, double seconds);    // a decode step produced tokens in seconds
 void ui_tick(long tokens, int ctx_used, int ctx_max, int agents); // during decoding: refresh the live rows
 int ui_interrupted(void);                      // Esc or Ctrl-C was pressed since the last ui_read
-void ui_done(void);
-
-// A request's plan (smart mode): a checklist kept live above the spinner. tasks and files: n strings each (files
-// may be NULL); the plan is copied.
-enum { UI_TODO, UI_RUN, UI_DONE, UI_FAIL };
-void ui_plan(int n, const char *const *tasks, const char *const *files);
-void ui_task(int i, int state);                // task i's new state
-void ui_plan_end(void);                        // the final checklist; the plan is forgotten
+void ui_done(void);                            // clear the live rows
 void ui_hint(const char *text);                // what the next ui_read asks for (in its input box)
-void ui_fold(const char *title, const char *text); // details shown only on ctrl+r at the prompt
-void ui_shorten(Buf *o, const char *s, int max); // s's first sentence on one line: at most max columns (< 0: the
-                                                 // terminal's width minus -max)                            // clear the live rows

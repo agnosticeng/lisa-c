@@ -1,0 +1,1 @@
+In lisa-code/, add a /undo command to the interactive mode: it restores the files the agent changed during the last request to their state before that request (classic mode only, works without git too). Add it to /help and the command list, and add a test to tests/run.sh using the stub engine. make test (in lisa-code/) must pass.

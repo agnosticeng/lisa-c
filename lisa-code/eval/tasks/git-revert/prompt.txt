@@ -1,0 +1,1 @@
+tests/test_textutil.py passed when the project started and fails now. Find the commit that broke it (use git), and undo exactly that commit's change with git revert, keeping everything added after it. Commit the revert.

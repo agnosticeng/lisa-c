@@ -79,7 +79,7 @@ static void banner(Buf *o, int W) {
     box_line(o, GREY ITAL "  /help for help · ? for shortcuts · @ to mention a file", bw);
     if (S.model) {
         char ctx[96];
-        snprintf(ctx, sizeof ctx, "%dk tokens · %s context", S.ctx / 1000, S.mode ? S.mode : "classic");
+        snprintf(ctx, sizeof ctx, "%dk tokens", S.ctx / 1000);
         const char *kv[][2] = {{"model", S.model}, {"context", ctx}, {"cwd", S.cwd}, {"workspace", S.where}};
         for (int i = 0; i < 4; i++) {
             if (!kv[i][1]) continue;

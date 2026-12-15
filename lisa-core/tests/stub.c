@@ -44,9 +44,11 @@ static const lisa_chat chat = {
 
 const lisa_chat *lisa_info(void) { return &chat; }
 const char *lisa_error(void) { return err; }
-int lisa_ctx(void) { return CTX; }
+static int ctx = CTX;
+int lisa_ctx(void) { return ctx; }
 
 int lisa_load(const lisa_config *c) {
+    if (c->ctx > 0 && c->ctx < CTX) ctx = c->ctx;
     if (!c->model) return 0;
     char *s = slurp(c->model, NULL);
     if (!s) { err = "cannot read the stub script"; return -1; }
@@ -68,6 +70,7 @@ int lisa_session(void) {
 
 void lisa_free(int s) { free(S[s].tok); free(S[s].reply); S[s] = (Sess){0}; }
 int lisa_len(int s) { return S[s].n; }
+const int *lisa_tokens(int s, int *n) { *n = S[s].n; return S[s].tok; }
 
 static void push(Sess *x, int t) {
     if (x->n == x->cap) x->tok = realloc(x->tok, sizeof(int) * (x->cap = x->cap ? x->cap * 2 : 4096));
@@ -108,6 +111,54 @@ int lisa_restore(int s, const char *path) {
     return 0;
 }
 
+// Cached states: a snapshot file's bytes, in memory.
+int lisa_stash(int s, void **data, size_t *bytes) {
+    size_t n = 8 + sizeof(int) * (size_t)(S[s].n + 1);
+    char *p = malloc(n);
+    memcpy(p, "STUBSNAP", 8); memcpy(p + 8, &S[s].n, sizeof(int)); memcpy(p + 8 + sizeof(int), S[s].tok, sizeof(int) * (size_t)S[s].n);
+    *data = p; *bytes = n;
+    return 0;
+}
+const int *lisa_stash_tokens(const void *data, size_t bytes, int *n) {
+    if (bytes < 8 + sizeof(int) || memcmp(data, "STUBSNAP", 8)) return NULL;
+    memcpy(n, (const char *)data + 8, sizeof(int));
+    return (const int *)((const char *)data + 8 + sizeof(int));
+}
+void lisa_stash_free(void *data, size_t bytes) { (void)bytes; free(data); }
+int lisa_stash_save(const void *data, size_t bytes, const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) { err = "cannot write"; return -1; }
+    int bad = fwrite(data, 1, bytes, f) != bytes;
+    return fclose(f) || bad ? -1 : 0;
+}
+void lisa_cache_pages(size_t bytes, int (*reclaim)(void)) { (void)bytes; (void)reclaim; }
+size_t lisa_stash_size(const void *data, size_t bytes) { (void)data; return bytes; }
+int lisa_unstash(int s, const void *data, size_t bytes) {
+    int n; const int *t = lisa_stash_tokens(data, bytes, &n);
+    if (!t) { err = "not a cached state"; return -1; }
+    S[s].n = 0;
+    for (int i = 0; i < n; i++) push(&S[s], t[i]);
+    return 0;
+}
+
+static int cap_s = -1; static void *cap_d; static size_t cap_b; // a capture left for lisa_take_capture
+int lisa_append_at(int s, const int *tok, int n, int at, void **data, size_t *bytes) {
+    if (data) *data = NULL;
+    if (cap_s >= 0) { free(cap_d); cap_d = NULL; cap_s = -1; }
+    if (at <= 0 || at >= n) { err = "no capture row"; return -1; }
+    if (lisa_append(s, tok, at) || (data ? lisa_stash(s, data, bytes) : lisa_stash(s, &cap_d, &cap_b))) return -1;
+    if (!data) cap_s = s;
+    return lisa_append(s, tok + at, n - at);
+}
+int lisa_take_capture(int s, void **data, size_t *bytes) {
+    *data = NULL; *bytes = 0;
+    if (cap_s != s) { err = "no capture pending"; return -1; }
+    *data = cap_d; *bytes = cap_b; cap_d = NULL; cap_s = -1;
+    return 0;
+}
+int lisa_joins(int s, int n, int at) { (void)s; (void)n; (void)at; return 0; } // its prompts run one by one
+int lisa_append_joined(int n, const LisaPrompt *p) { (void)n; (void)p; return -1; }
+
 int lisa_tokenize(const char *text, int len, int sp, int *out, int cap) {
     int n = 0;
     for (int i = 0; i < len;) {
@@ -133,7 +184,7 @@ int lisa_eog(int tok) { return tok == IM_END || tok == 258; }
 
 int lisa_append(int s, const int *tok, int n) {
     Sess *x = &S[s];
-    if (x->n + n > CTX) { err = "context full"; return -1; }
+    if (x->n + n > ctx) { err = "context full"; return -1; }
     for (int i = 0; i < n; i++) push(x, tok[i]);
     // text written into a reply in progress (a forced call): the script goes on after it when it says the same
     if (x->at < x->nreply && x->nreply - x->at >= n && !memcmp(x->reply + x->at, tok, sizeof(int) * n)) x->at += n;
@@ -171,7 +222,7 @@ int lisa_decode(int n, const int *sess, const lisa_sampler *smp, int *out, int *
         while (nout[i] < (x->exact ? 1 : LISA_STEP) && x->at < x->nreply) { // several per step, like accepted MTP drafts
             int t = x->reply[x->at++];
             if (lisa_eog(t) && x->n < x->until) t = '.', x->at--; // not the end yet: the script waits at it
-            if (x->n >= CTX) { err = "context full"; return -1; }
+            if (x->n >= ctx) { err = "context full"; return -1; }
             push(x, t);
             out[i * LISA_STEP + nout[i]++] = t;
             if (lisa_eog(t)) break;

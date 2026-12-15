@@ -1,0 +1,1 @@
+calc gives wrong results: ./calc "2+3*4" prints 20 instead of 14. Fix operator precedence, and add support for parentheses and unary minus (./calc "-(2+3)*-2" should print 10). Division by zero must print "error: division by zero" to stderr and exit with status 1; so must a malformed expression (print "error: syntax"). Keep it in C, built by make.

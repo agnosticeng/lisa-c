@@ -1,0 +1,53 @@
+Ok.</think>Noted.
+----
+Look.</think><tool_call>
+<function=bash>
+<parameter=command>
+head -c 15000 /dev/zero | tr '\0' a
+</parameter>
+</function>
+</tool_call>
+----
+More.</think><tool_call>
+<function=bash>
+<parameter=command>
+head -c 9000 /dev/zero | tr '\0' b; echo; echo 'left to do' > todo.txt
+</parameter>
+</function>
+</tool_call>
+----
+Small.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo last-marker; head -c 3000 /dev/zero | tr '\0' c
+</parameter>
+</function>
+</tool_call>
+----
+## Task: SUMMARY-ONE
+----
+Going on.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo after > after.txt
+</parameter>
+</function>
+</tool_call>
+----
+Both.</think><tool_call>
+<function=bash>
+<parameter=command>
+head -c 15500 /dev/zero | tr '\0' d
+</parameter>
+</function>
+</tool_call><tool_call>
+<function=bash>
+<parameter=command>
+head -c 15500 /dev/zero | tr '\0' e
+</parameter>
+</function>
+</tool_call>
+----
+## Task: SUMMARY-TWO
+----
+Done.</think>Finished the work.

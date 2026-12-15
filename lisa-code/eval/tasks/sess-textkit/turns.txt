@@ -1,0 +1,6 @@
+Start textkit.py, a small library of text functions, with slugify(text, sep="-"): lower case, every run of characters other than a-z and 0-9 becomes one sep, none at the ends. Rules for this library: options are always keyword-only arguments, invalid input always raises ValueError and never returns None, and the code must run on Python 3.8. Each function has its own test file, tests/test_NAME.py, with unittest.
+Add truncate(text, width, ending="..."), which shortens text to at most width characters, ending included, when it is longer. A width that cannot hold the ending is invalid.
+Add wrap_words(text, width, indent=""): the words of text in lines of at most width characters, each line starting with indent, returned as a list. A word longer than the line gets its own line.
+Another rule: functions that take text accept only str, and raise TypeError for anything else, bytes included. Apply it to what exists.
+Add count_words(text, ignore_case=False), which returns a dict from each word (a run of letters, digits or apostrophes) to its count, in the order of first appearance.
+Add template(text, values, missing=None): replaces each {name} in text by values[name]; a name without a value is replaced by missing, or is invalid when missing is None.

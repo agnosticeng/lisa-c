@@ -20,11 +20,12 @@ typedef struct { int pid, fd, timeout, killed, exited, st; long end; Buf out; } 
 // who: the calling agent (its session id). write and edit refuse an existing file that this agent has not read, or
 // that changed after it last read or wrote it (another agent, or a command), so parallel agents never overwrite each
 // other's work unseen.
-// ro: a read-only caller: write and edit are refused, and bash runs under a profile that cannot write to the project.
-int tool_start(const Call *c, Buf *out, Buf *note, Job *j, int who, int ro);
-void tools_touched(int who, Buf *list, int clear);
-void tools_seen(int who, const char *files); // who has these files' current content (comma-separated, project paths) // the files who wrote or edited, comma-separated; clear forgets them
-void tools_on_clip(long (*save)(const char *text, size_t n)); // keep clipped output; its id is shown to the model
-int tools_run(const char *cmd, int ro, int timeout, Buf *out);   // run a command to completion in the sandbox; exit status
+int tool_start(const Call *c, Buf *out, Buf *note, Job *j, int who);
+void tools_touched(int who, Buf *list); // the files who wrote or edited, comma-separated
 int job_read(Job *j); // read what is available without blocking; 1 when the command has ended or timed out
 void job_done(Job *j, const Call *c, Buf *out, Buf *note);
+// Commands run in a running Docker container, where the project (mounted there) is at the directory at; its files are
+// read and written from here. spec: name:/at. 0 when it is malformed.
+int tools_container(const char *spec);
+const char *tools_at(void); // the project's directory as commands see it
+int tools_nested(void); // 1 when lisa-code already runs inside a sandbox: its commands run under that one

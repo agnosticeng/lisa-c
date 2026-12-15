@@ -3,9 +3,9 @@
 # Both use the engine's interface, ../lisa-core/include/lisa.h.
 all: bin
 CLI = ../lisa-cli/src
-SRC = src/main.c src/agent.c src/tools.c src/store.c src/symbols.c src/flow.c $(CLI)/util.c $(wildcard $(CLI)/ui/*.c)
+SRC = src/main.c src/agent.c src/tools.c $(CLI)/util.c $(wildcard $(CLI)/ui/*.c)
 HDR = $(wildcard src/*.h $(CLI)/*.h $(CLI)/ui/*.h) ../lisa-core/include/lisa.h
-CFLAGS = -O2 -Wall -Wextra -Wno-unused-parameter -I../lisa-core/include -I$(CLI)
+CFLAGS = -O2 -Wall -fno-common -Wextra -Wno-unused-parameter -I../lisa-core/include -I$(CLI)
 
 ifdef LISA_CORE
 OUT = build/lisa
@@ -23,10 +23,13 @@ endif
 bin: $(OUT)/lisa-code
 $(OUT)/lisa-code: $(SRC) $(HDR) $(DEPS) Makefile
 	@mkdir -p $(OUT)
-	clang $(CFLAGS) $(SRC) $(ENGINE) -lsqlite3 -o $@
+	clang $(CFLAGS) $(SRC) $(ENGINE) -o $@
 
 test:
 	$(MAKE) LISA_CORE=
+	@mkdir -p build
+	clang $(CFLAGS) tests/calls.c ../lisa-core/tests/stub.c ../lisa-core/src/chat.c $(CLI)/util.c -o build/calls
+	./build/calls
 	sh tests/run.sh
 
 clean:

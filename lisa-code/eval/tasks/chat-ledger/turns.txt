@@ -1,0 +1,9 @@
+Create ledger.py, a command-line ledger that stores its entries in the JSON file named by the LEDGER environment variable (a missing file is an empty ledger). `python3 ledger.py add DESCRIPTION AMOUNT` appends an entry, and `python3 ledger.py list` prints one entry per line: the description, a tab, and the amount with two decimals, like 12.50. AMOUNT is written like 12.50, 7 or -3.1. In this project amounts are always stored as integer cents, in a field named amount_cents, and never pass through floats.
+Errors are always printed to stderr as `ledger: ` followed by the message, with exit status 2 and nothing on stdout. An amount that is not a number with at most two decimals is such an error, and so is a missing argument. Make what exists follow this.
+Add `balance`, which prints the sum of all entries with two decimals.
+Add `remove N`, which removes the Nth entry, counted from 1 in the order of list.
+From now on every command that changes the ledger prints nothing at all when it succeeds.
+Add `transfer FROM TO AMOUNT`, which appends two entries: `to TO` with the negated amount, then `from FROM` with the amount.
+I changed my mind about the errors: the prefix is now `error: ` everywhere instead of `ledger: `. The rest of that rule stays.
+Add `import FILE`, which reads a CSV file with the header line description,amount and appends its rows.
+Add `undo`, which takes back the last command that changed the ledger. Calling it again takes back the one before.

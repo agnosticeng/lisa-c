@@ -1,0 +1,35 @@
+Let me look first.</think>I will read the file.
+<tool_call>
+<function=read>
+<parameter=path>
+hello.txt
+</parameter>
+</function>
+</tool_call>
+----
+Replace the word.</think><tool_call>
+<function=edit>
+<parameter=path>
+hello.txt
+</parameter>
+<parameter=old_string>
+hello world
+</parameter>
+<parameter=new_string>
+hello lisa
+</parameter>
+</function>
+</tool_call>
+----
+Add a note.</think><tool_call>
+<function=write>
+<parameter=path>
+note.txt
+</parameter>
+<parameter=content>
+a note
+</parameter>
+</function>
+</tool_call>
+----
+Done: hello.txt says hello lisa and note.txt was made.

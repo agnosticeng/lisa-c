@@ -20,7 +20,7 @@ curl localhost:8080/v1/chat/completions -d '{"messages":[{"role":"user","content
 - `GET /v1/models`, `GET /health`.
 
 One thread serves every client. Each loop runs one chunk of the waiting prompt with the fewest tokens left (512 tokens beside running
-completions, 2048 when none runs), then one engine step for every running completion, so a long prompt does not stall the others. A prompt of 256 tokens or more is kept as a cached session, so the
+completions, 2048 when none runs), then one engine step for every running completion, so a long prompt does not stall the others. With a DFlash2 draft, waiting prompts that fit whole in one chunk together run in one pass. A prompt of 256 tokens or more is kept as a cached session, so the
 next turn of the same conversation prefills only its new tokens (`usage.prompt_tokens_details.cached_tokens`). A prompt of 1024 tokens or
 more also keeps a checkpoint at a 512-token boundary at least 256 tokens before its end, so another question under the same document
 prefills only its tail: the recurrent layers' state cannot be cut back, so only a kept position can be resumed.
@@ -31,8 +31,8 @@ the disk tier off).
 
 Sampling runs in the engine, on the GPU, with MTP drafts. Constraints, logprobs, penalties and `logit_bias` read the logits and pick
 each token in the server (`lisa_exact`), without drafts. `--draft incoai/Qwen4-35B-A3B-DFlash2` (a Hugging Face cache id or a
-directory) drafts with that DFlash2 draft in place of MTP: a request decoding alone gains up to 8 tokens a step, and prompts process
-faster (no MTP pass); requests decoding together run plain steps. The output is the same either way.
+directory) drafts with that DFlash2 draft in place of MTP: a request gains up to 16 tokens a step, alone or with up to 3 others (more requests at once verify MTP drafts instead), and prompts process
+faster (no MTP pass). The output is the same either way.
 
 A stream sends its first token as soon as its prompt is in (`lisa_next`, the pending pick), before the first step drafts past it.
 Text is held back only while its tail may still begin the reasoning's end, a tool call, a stop string or a UTF-8 character. The

@@ -1,6 +1,6 @@
 // lisa: one command for the lisa tools. `lisa code` runs the coding agent (the default), `lisa serve` the
 // OpenAI-compatible server, `lisa run` the engine's own generation command line. `lisa` alone on a terminal asks:
-// the command, a model from the Hugging Face cache and, for code, the context mode.
+// the command, then a model from the Hugging Face cache.
 #include "ui.h"
 #include <dirent.h>
 #include <glob.h>
@@ -24,7 +24,7 @@ static const char *usage =
     "  models  the supported models in the Hugging Face cache, for -m\n"
     "\n"
     "Every command loads Qwen 4 35B-A3B (unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M) unless -m names another model.\n"
-    "On a terminal, lisa alone lets you choose the command, the model and the context mode.\n";
+    "On a terminal, lisa alone lets you choose the command and the model.\n";
 
 #define DEFAULT_MODEL "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
 
@@ -135,15 +135,6 @@ static int launcher(char *argv0) {
 
     char *args[8] = {argv0, "-m", (char *)model};
     int na = 3;
-    if (c == 0) {
-        static const char *modes[] = {"classic", "smart", NULL};
-        static const char *mdesc[] = {"one growing conversation, compacted when full",
-                                      "compiled contexts per loop, a memory store, verified tasks (git repository)", NULL};
-        int k = ui_pick("Which context mode?", modes, mdesc, 0);
-        if (k < 0) { ui_end(); return 0; }
-        args[na++] = "--context";
-        args[na++] = (char *)modes[k];
-    }
     if (c == 2) args[na++] = "-c";
     args[na] = NULL;
     ui_end();

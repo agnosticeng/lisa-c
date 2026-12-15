@@ -1,0 +1,68 @@
+Let me think about it.</think>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+One more.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo other
+</parameter>
+</function>
+</tool_call>
+----
+Wrapping up.</think>Report: stuck on echo.<tool_call>
+<function=write>
+<parameter=path>
+never.txt
+</parameter>
+<parameter=content>
+x
+</parameter>
+</function>
+</tool_call>

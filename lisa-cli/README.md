@@ -4,8 +4,8 @@ The `lisa` command, and the code the tools share: the terminal interface of `lis
 `lisa code` and `lisa serve`.
 
 ```sh
-lisa                       # on a terminal: choose the command, a model and the context mode
-lisa code --context smart  # the coding agent (the default command; see ../lisa-code)
+lisa                       # on a terminal: choose the command and a model
+lisa code                  # the coding agent (the default command; see ../lisa-code)
 lisa serve --port 8080     # the OpenAI-compatible server (see ../lisa-serve)
 lisa run -p "Hello" -n 64  # the engine's own generation command (see ../lisa-core)
 lisa models                # the supported models in the Hugging Face cache, as -m takes them
@@ -13,8 +13,8 @@ lisa models                # the supported models in the Hugging Face cache, as 
 
 `lisa` alone on a terminal shows three pickers (↑↓, j/k or a digit, Enter; Esc quits): the command; a model, from
 the GGUF quants of the Hugging Face cache (`~/.cache/huggingface/hub`) whose architecture the engine runs (Qwen 4),
-the default `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` first; and, for `code`, the context mode. It then runs the
-command as if it had been typed with `-m` (and `--context`, or `-c` for `run`).
+the default `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` first. It then runs the
+command as if it had been typed with `-m` (and `-c` for `run`).
 
 ## Layout
 
@@ -29,7 +29,6 @@ command as if it had been typed with `-m` (and `--context`, or `-c` for `run`).
 | `src/ui/editor.c` | The input box: multi-line editing, history, the `/` and `@` popups, the status line |
 | `src/ui/turn.c` | A model turn: spinner, collapsed reasoning, streamed text, prefill and decode speeds |
 | `src/ui/calls.c` | Tool calls and their results: status dots, truncated output, numbered diffs, grouped loop rows |
-| `src/ui/plan.c` | Smart mode's plan as a live checklist, folds and one-line summaries |
 | `src/ui/screens.c` | Welcome box, help, pickers and folds (Ctrl-R) |
 
 On a terminal the interface takes the whole window, on the terminal's alternate screen (the shell's screen comes

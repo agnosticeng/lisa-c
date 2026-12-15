@@ -1,0 +1,9 @@
+Look at the folder.</think><tool_call>
+<function=read>
+<parameter=path>
+box
+</parameter>
+</function>
+</tool_call>
+----
+</think>Listed.

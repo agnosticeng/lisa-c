@@ -1,0 +1,73 @@
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Again.</think><tool_call>
+<function=bash>
+<parameter=command>
+echo same
+</parameter>
+</function>
+</tool_call>
+----
+Done.</think>Report: the echo never changed.

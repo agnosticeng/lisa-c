@@ -2,8 +2,8 @@
 
 A coding agent for the terminal, run by a local model. It reads, searches and edits the files of a
 repository, runs commands, and iterates until the task is done. The model is Qwen 4 (35B-A3B), run
-in-process by the [lisa-core](../lisa-core) engine on Apple Silicon. It is written in C; its only
-library is the system SQLite.
+in-process by the [lisa-core](../lisa-core) engine on Apple Silicon. It is written in C, with no
+library beyond the system's.
 
 It runs as `lisa code` (the repository's `make` builds `build/lisa`). On its own it also builds
 against `../lisa-core/tests/stub.c`, an engine that replays scripted replies, which the tests use.
@@ -25,6 +25,8 @@ lisa-code -p "Fix the failing test in parser.c"
 Options:
 
 - `-m`: a model, as a GGUF path or `org/name:QUANT`. With the stub, the path of a script.
+- `--draft`: a DFlash2 draft in place of MTP (a Hugging Face cache id such as `incoai/Qwen4-35B-A3B-DFlash2`, or a
+  directory). Faster for the agent alone and for up to 4 sub-agents at once.
 - `--effort`: reasoning effort, one the model offers (Qwen 4: `off`, `low`, `high`, `xhigh`). The
   default is the model's (`high` for Qwen 4); `low` answers sooner.
 - `--temp`: sampling temperature. The default is the model's recommended sampling.
@@ -34,37 +36,27 @@ Options:
 - `--steps`: model turns per task. The default is 200.
 - `--allow DIR`: let commands write to DIR too (a build cache, for example).
 - `--no-sandbox`: run commands without the sandbox.
+- `--stats FILE`: append the run's counters to FILE as one JSON line.
+- `--trace FILE`: append every turn, message and tool result to FILE as raw text, to see what the model wrote.
 
-## Context modes
+## Long conversations
 
-- **classic** (`--context classic`, the default): one session per conversation that only grows, the
-  usual agent loop. Past `--compact` percent of the context, the model summarizes the conversation
-  and goes on in a fresh session. `--verify` adds a verifier loop after each request; its rejection
-  goes back to the agent (at most `--retries` times).
-- **smart** (`--context smart`, see [docs/store.md](docs/store.md)): each message becomes an
-  intent (goal, constraints, criteria, facts), which the user validates in the terminal (with `-p`
-  it is validated automatically). A planner splits it into tasks (for a small change the intent loop
-  proposes the one task itself and the planner is skipped); each task gets a builder loop and then a
-  verifier loop, both on fresh contexts compiled from the memory store: the facts in force, what the
-  intent loop already found in the project (so they do not explore again),
-  earlier verified work on the same files, files that change with them, rejected attempts, and the
-  target files' content. A verified task is committed with a `Lisa-Intent` trailer and recorded as
-  an action; a rejected one is retried from a clean state. When every criterion a task serves has a
-  check command and all of them pass, the commands are the proof and the verifier loop is skipped. The store is SQLite in the repository's
-  git directory, so memory outlives the session, and the store tools (`find`, `feature`, `why`,
-  `intent`, `related`, `symbols`, `scratch`) answer from it.
+One session holds the conversation. When it is nearly full (16k tokens left, or `--compact` percent used), it goes on in a
+fresh one that holds:
 
-Both modes share the tools, the sandbox and the engine interface, so they can be
-compared on the same tasks. Each run prints its counters; `--stats` appends them as JSON.
+- your requests, word for word (past a fifth of the context, the oldest ones are shortened);
+- a summary the model writes of the work: what is done, decisions, facts, commands, what failed, what is next;
+- the last turns exactly as they were, up to a fifth of the context, so the model goes on in the middle of what it was doing.
+
+A command's output that would not fit is cut, and so is a turn that fills the context: the model is told, and goes on after
+the compaction. lisa never commits by itself.
 
 ## How it works
 
 **Autopilot, confined to the project.** Nothing asks for approval. Instead:
 
 - lisa works in place, in the current directory, on the branch checked out: its edits show up in
-  `git diff` like your own. Classic mode commits nothing. Smart mode commits each verified task, and
-  only the files that task touched, with `Lisa-Intent` and `Lisa-Task` trailers; your own uncommitted
-  changes stay uncommitted. A rejected attempt is undone by restoring the files it touched from `HEAD`.
+  `git diff` like your own, and it commits nothing by itself.
 - `write` and `edit` refuse any path outside the project (the repository root), after resolving `..` and symbolic links.
 - `bash` runs under `sandbox-exec`, the macOS kernel sandbox. It can write only to the project, the
   repository's git directory (so `git commit` works), `/dev`, the temporary directories and any
@@ -82,6 +74,21 @@ compared on the same tasks. Each run prints its counters; `--stats` appends them
 | `task` | Hands a task to a sub-agent. Several `task` calls in one turn run in parallel, decoded together. Sub-agents have the same tools but cannot start tasks. |
 
 Long outputs keep their first and last 8 KB.
+
+**Guards.** A model can go wrong in ways a loop does not notice, so lisa-code watches for them:
+
+- The same call with the same result again: from the third time the result says so; from the fifth the call is refused,
+  and after three refusals in a row the agent must stop and report.
+- A turn that closes its reasoning and stops, with no reply and no call: lisa-code asks the model to go on or report
+  (twice at most).
+- The step limit: the last turn's calls do not run, and the model writes its final report instead.
+- A command the sandbox refused: the result says it was the sandbox, and what may be written. When lisa-code already runs
+  inside a sandbox (lisa-code testing lisa-code), its commands run under that one, since sandboxes cannot be nested.
+
+**Markup in values.** A file can hold the format's markup (a stub script, a fixture). The reasoning ends, and a call
+opens and closes, only at the special tokens the model generates, never at the same characters written as text; a
+parameter ends only before a parameter its tool declares (`lisa_calls_for`). The instructions also tell the model to
+copy such markup with a command rather than type it.
 
 **Chat format.** lisa-code knows no model. The engine describes the model's chat format
 (`lisa_info()`: role markers, reasoning tags, the text around the tool schemas, the tool-call syntax,
@@ -124,6 +131,5 @@ summary.
 
 ## Limits
 
-- No context compaction yet: a session stops when its context is full.
-- No interrupt key: Ctrl-C quits. Commands stop at their timeout.
+- Esc interrupts the agent and kills its commands; otherwise commands stop at their timeout.
 - The stub engine is not a model. Real runs need the lisa-core library.

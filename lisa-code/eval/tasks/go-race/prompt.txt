@@ -1,0 +1,1 @@
+go test -race ./... fails or gives flaky results. Fix freq.go so Count is correct and race-free with any number of workers, and Top follows its doc comment (also when n is larger than the number of words, or zero workers are given: treat that as one worker). Strip punctuation at both ends of words ("end." and "end" are the same word; "dont" and "don't" are not).
