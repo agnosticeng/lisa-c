@@ -148,11 +148,11 @@ static void status_row(Buf *r, int W, int armed, int help, int running) {
     if (verbose) bputs(&right, FAINT " · " ACCENT "verbose");
     const char *left = armed ? ACCENT "Press Ctrl-C again to exit" : running ? FAINT "esc to interrupt · ctrl+r verbose"
                      : help ? "" : FAINT "? for shortcuts";
-    int lw = strw(left), rw = strw(right.p);
+    int lw = strw(left), rw = strw(bstr(&right));
     bputs(r, "  ");
     bputs(r, left);
     bputs(r, RESET);
-    if (2 + lw + 2 + rw + 1 <= W) { pad(r, W - 1 - lw - rw - 2); bputs(r, right.p); }
+    if (2 + lw + 2 + rw + 1 <= W) { pad(r, W - 1 - lw - rw - 2); bputs(r, bstr(&right)); }
     bfree(&right);
 }
 

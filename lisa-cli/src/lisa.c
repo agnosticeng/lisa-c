@@ -1,6 +1,6 @@
 // lisa: one command for the lisa tools. `lisa code` runs the coding agent (the default), `lisa serve` the
-// OpenAI-compatible server, `lisa run` the engine's own generation command line. `lisa` alone on a terminal asks:
-// the command, then a model from the Hugging Face cache.
+// OpenAI-compatible server, `lisa run` the engine's own generation command line, `lisa image` draws. `lisa` alone on a
+// terminal asks: the command, then a model from the Hugging Face cache, or for an image its prompt and size.
 #include "ui.h"
 #include <dirent.h>
 #include <glob.h>
@@ -14,6 +14,7 @@
 int code_main(int argc, char **argv);
 int serve_main(int argc, char **argv);
 int run_main(int argc, char **argv);
+int image_main(int argc, char **argv);
 
 static const char *usage =
     "usage: lisa [command] [options]\n"
@@ -21,11 +22,13 @@ static const char *usage =
     "  code    a coding agent in the terminal (the default command)        lisa code --help\n"
     "  serve   an OpenAI-compatible HTTP server (/v1/chat/completions)     lisa serve --help\n"
     "  run     generate from prompts with the engine directly              lisa run -p 'Hello' -n 64\n"
+    "  image   an image from a prompt, with Qwen-Image-2.1-Turbo           lisa image -p 'A red fox'\n"
     "  models  the supported models in the Hugging Face cache, for -m\n"
     "\n"
-    "Every command loads Qwen 4 35B-A3B (unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M) unless -m names another model.\n"
+    "The first three load Qwen 4 35B-A3B (unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M) unless -m names another model.\n"
     "On a terminal, lisa alone lets you choose the command and the model.\n";
 
+#define IMAGE_MODEL "Qwen/Qwen-Image-2.1-Turbo" // the one lisa image runs
 #define DEFAULT_MODEL "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
 
 // The architecture a GGUF file declares (general.architecture, its first key in practice), or "".
@@ -110,15 +113,62 @@ static int cmp_model(const void *a, const void *b) {
     return strcmp(x->id, y->id);
 }
 
+// The image model's size in the Hugging Face cache, in GB; 0 when it is not there, or not whole.
+static double image_model(void) {
+    static const char *const files[] = {"text_encoder/model.safetensors", "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+        "transformer/diffusion_pytorch_model-00002-of-00002.safetensors", "vae/diffusion_pytorch_model.safetensors"};
+    const char *home = getenv("HOME");
+    char repo[1024], path[2048], ref[128] = {0};
+    snprintf(repo, sizeof repo, "%s/.cache/huggingface/hub/models--Qwen--Qwen-Image-2.1-Turbo", home ? home : "");
+    snprintf(path, sizeof path, "%s/refs/main", repo);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    if (!fgets(ref, sizeof ref, f)) ref[0] = 0;
+    fclose(f);
+    ref[strcspn(ref, "\n")] = 0;
+    double gb = 0;
+    for (int i = 0; i < 4; i++) {
+        struct stat st;
+        snprintf(path, sizeof path, "%s/snapshots/%s/%s", repo, ref, files[i]);
+        if (stat(path, &st)) return 0;
+        gb += st.st_size / 1e9;
+    }
+    return gb;
+}
+
+// The launcher's image: what to draw, how large, then lisa image.
+static int launch_image(char *argv0) {
+    if (!image_model()) {
+        ui_end();
+        fprintf(stderr, "lisa image needs %s in the Hugging Face cache (32.4 GB, for non-commercial use):\n  hf download %s\n", IMAGE_MODEL, IMAGE_MODEL);
+        return 1;
+    }
+    static const char *sizes[] = {"1024", "768", "1536", "2048", NULL};
+    static const char *about[] = {"1024 x 1024", "768 x 768, twice as fast, for trying a prompt", "1536 x 1536, three times as long",
+                                  "2048 x 2048, the most detail, six times as long", NULL};
+    const int k = ui_pick("How large?", sizes, about, 0);
+    if (k < 0) { ui_end(); return 0; }
+    ui_hint("Describe the image");
+    char *prompt = ui_read();
+    ui_end();
+    if (!prompt || !*prompt) { free(prompt); return 0; }
+    char *args[] = {argv0, "--size", (char *)sizes[k], "-p", prompt, NULL};
+    const int r = image_main(5, args);
+    free(prompt);
+    return r;
+}
+
 // lisa alone on a terminal: choose, then run the command as if it had been typed.
 static int launcher(char *argv0) {
     ui_init();
     ui_clear();
-    static const char *cmds[] = {"code", "serve", "run", NULL};
+    static const char *cmds[] = {"code", "serve", "run", "image", NULL};
     static const char *cdesc[] = {"a coding agent in this terminal", "an OpenAI-compatible HTTP server",
-                                  "chat with the engine directly", NULL};
+                                  "chat with the engine directly", "an image from a prompt", NULL};
     int c = ui_pick("What do you want to run?", cmds, cdesc, 0);
     if (c < 0) { ui_end(); return 0; }
+
+    if (c == 3) return launch_image(argv0);
 
     static Model m[64];
     int n = cached_models(m, 64);
@@ -151,6 +201,8 @@ int main(int argc, char **argv) {
         int n = cached_models(m, 256);
         qsort(m, n, sizeof *m, cmp_model);
         for (int i = 0; i < n; i++) printf("%s\t%s\n", m[i].id, m[i].desc);
+        const double gb = image_model();
+        if (gb) printf("%s\t%.1f GB · for lisa image\n", IMAGE_MODEL, gb);
         if (!n) fprintf(stderr, "lisa: no supported model in the Hugging Face cache (the default is %s)\n", DEFAULT_MODEL);
         return 0;
     }
@@ -158,6 +210,7 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "code")) return code_main(argc - 1, argv + 1);
     if (!strcmp(cmd, "serve")) return serve_main(argc - 1, argv + 1);
     if (!strcmp(cmd, "run")) return run_main(argc - 1, argv + 1);
+    if (!strcmp(cmd, "image")) return image_main(argc - 1, argv + 1);
     fprintf(stderr, "lisa: unknown command %s\n\n%s", cmd, usage);
     return 2;
 }

@@ -1,6 +1,6 @@
 # make        the `lisa` command against the stub engine (scripted replies, no model): build/stub/lisa
 # make test   its checks: the terminal text helpers, the commands, `lisa models` and the launcher (in a pty)
-# `lisa run` is a stand-in here (tests/run_main.c). The real `lisa`, on the lisa-core engine, is built by the
+# `lisa run` and `lisa image` are stand-ins here (tests/run_main.c). The real `lisa`, on the lisa-core engine, is built by the
 # Makefile at the repository root.
 all: bin
 UI = $(wildcard src/ui/*.c)

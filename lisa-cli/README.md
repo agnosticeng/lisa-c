@@ -8,13 +8,14 @@ lisa                       # on a terminal: choose the command and a model
 lisa code                  # the coding agent (the default command; see ../lisa-code)
 lisa serve --port 8080     # the OpenAI-compatible server (see ../lisa-serve)
 lisa run -p "Hello" -n 64  # the engine's own generation command (see ../lisa-core)
+lisa image -p "A red fox"  # an image from a prompt (see ../lisa-image)
 lisa models                # the supported models in the Hugging Face cache, as -m takes them
 ```
 
 `lisa` alone on a terminal shows three pickers (↑↓, j/k or a digit, Enter; Esc quits): the command; a model, from
 the GGUF quants of the Hugging Face cache (`~/.cache/huggingface/hub`) whose architecture the engine runs (Qwen 4),
 the default `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` first. It then runs the
-command as if it had been typed with `-m` (and `-c` for `run`).
+command as if it had been typed with `-m` (and `-c` for `run`). For `image` it asks for the size, then the prompt.
 
 ## Layout
 
@@ -45,5 +46,5 @@ make         # build/stub/lisa, against the stub engine (scripted replies, no mo
 make test    # text helpers; help and dispatch; `lisa models` on a fake cache; the launcher in a pseudo-terminal
 ```
 
-In the stub build `lisa run` is a stand-in that prints its arguments (`tests/run_main.c`): the engine's generation
-command needs the engine itself. The real `lisa`, on lisa-core, is built by the repository's Makefile.
+In the stub build `lisa run` and `lisa image` are stand-ins that print their arguments (`tests/run_main.c`): they need
+the engine itself. The real `lisa`, on lisa-core, is built by the repository's Makefile.

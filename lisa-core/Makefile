@@ -2,7 +2,7 @@
 # build/liblisa.dylib for an app that loads it at run time (dlopen); a release ships the second.
 # make check: build/decode_check (see tools/decode_check.c). make kernels: the Metal sources compiled offline.
 ENGINE = src/core/checks.c src/core/ops.c src/gguf/gguf.c src/tokenizer/tokenizer.c src/image/image.c $(wildcard src/models/qwen4/*.c) src/metal/metal.m
-KERNELS = $(wildcard src/kernels/*/*.metal)
+KERNELS = $(wildcard src/kernels/*/*.metal ../lisa-image/src/kernels/*/*.metal)
 HDR = include/lisa.h $(wildcard src/*/*.h src/models/*/*.h)
 CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common $(if $(CHECKS),-DLISA_CHECKS)
 

@@ -1,4 +1,5 @@
 // kpack: packs the kernels' Metal sources for embedding. Usage: kpack names out.min out.lzma src/kernels/...
+// A path is looked up in this project, then in ../lisa-image, whose kernels share the bundle.
 // out.min is the bundle src/metal/metal.m reads (kept for inspection), out.lzma its size as 8 little-endian bytes, then
 // its LZMA stream. The bundle: the headers, then the units given, each as "\1name", the headers it needs in the order it
 // needs them, each the character '!' + its place in the bundle, a line break, then its text without its includes.
@@ -12,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static char *slurp(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
@@ -136,7 +138,9 @@ static File *file_of(const char *path, size_t n) {
     File *f = &files[nfile++];
     char disk[512]; size_t len;
     f->path = strndup(path, n);
-    snprintf(disk, sizeof disk, "src/%s", f->path); f->text = slurp(disk, &len);
+    snprintf(disk, sizeof disk, "src/%s", f->path);
+    if (access(disk, R_OK)) snprintf(disk, sizeof disk, "../lisa-image/src/%s", f->path);
+    f->text = slurp(disk, &len);
     for (const char *l = f->text; l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
         if (strncmp(l, "#include \"", 10)) continue;
         const File *h = file_of(l + 10, strcspn(l + 10, "\""));
@@ -158,7 +162,7 @@ int main(int argc, char **argv) {
         if (*l == '#') continue;
         for (char *e; *(l += strspn(l, " ")); l = e) { e = l + strcspn(l, " "); id_of(l, (size_t)(e - l))->keep = 1; }
     }
-    for (int i = 4; i < argc; i++) file_of(argv[i] + 4, strlen(argv[i] + 4)); // after "src/"
+    for (int i = 4; i < argc; i++) { const char *p = strstr(argv[i], "src/") + 4; file_of(p, strlen(p)); }
     for (int i = 0; i < nfile; i++) scan(files[i].text), n += strlen(files[i].text);
     rename_ids();
     char *min = malloc(n + 8192);

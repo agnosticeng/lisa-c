@@ -49,5 +49,8 @@ dense_attention_72 dense_linear_m64n64s8 dense_linear_m64n64s8_gelu_tanh dense_l
 dense_linear_m64n64s8_residual dense_linear_m64n64s4 dense_linear_m64n64s4_gelu_tanh dense_linear_m64n64s4_gelu_erf
 dense_linear_m64n64s4_residual dense_linear_m64n128s4 dense_linear_m64n128s4_gelu_tanh dense_linear_m64n128s4_gelu_erf
 dense_linear_m64n128s4_residual image_rows norm_layer vision_patchify vision_prepare_positions vision_qkv_prepare
+# lisa-image's kernels:
+im_attention im_border im_conv im_copy_rows im_gate_add im_heads im_norm im_pixel_norm im_shortcut im_swiglu im_to_f32
+im_upsample
 # Names pasted together with ##:
 SPLASH_STORE_MAXIMA_int8_t

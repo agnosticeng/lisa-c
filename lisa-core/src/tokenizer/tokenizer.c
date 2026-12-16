@@ -13,15 +13,25 @@ static int hget(int *h, const char **ss, int *ll, const char *s, int n) {
     return -1;
 }
 static int b2u[256], u2b[512];
-void tok_init(void) {
-    uint64_t n, nm; const uint8_t *p = kva("tokenizer.ggml.tokens", &n);
-    nv = (int)n; vs = malloc(n * sizeof *vs); vl = malloc(n * 4); vh = calloc(HN, 4);
-    for (int i = 0; i < nv; i++) { vl[i] = (int)*(uint64_t *)p; vs[i] = (const char *)p + 8; p += 8 + vl[i]; hput(vh, vs[i], vl[i], i); }
-    const int32_t *ty = (const int32_t *)kva("tokenizer.ggml.token_type", &n); vt = malloc(nv);
-    for (int i = 0; i < nv; i++) vt[i] = (uint8_t)ty[i];
-    p = kva("tokenizer.ggml.merges", &nm); ms = malloc(nm * sizeof *ms); ml = malloc(nm * 4); mh = calloc(HN, 4);
-    for (int i = 0; i < (int)nm; i++) { ml[i] = (int)*(uint64_t *)p; ms[i] = (const char *)p + 8; p += 8 + ml[i]; hput(mh, ms[i], ml[i], i); }
+static int special0; // the first control token
+void tok_set(int n, const char **s, int *l, uint8_t *type, int nm, const char **m, int *mlen) {
+    nv = n; vs = s; vl = l; vt = type; ms = m; ml = mlen; vh = calloc(HN, 4); mh = calloc(HN, 4);
+    for (int i = 0; i < nv; i++) hput(vh, vs[i], vl[i], i);
+    for (int i = 0; i < nm; i++) hput(mh, ms[i], ml[i], i);
+    for (special0 = 0; special0 < nv && vt[special0] != 3; special0++) {}
     for (int b = 0, k = 0; b < 256; b++) { b2u[b] = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || b >= 174 ? b : 256 + k++; u2b[b2u[b]] = b; }
+}
+static const char **strings(const char *k, uint64_t *n, int **l) { // a string array of the metadata
+    const uint8_t *p = kva(k, n); const char **s = malloc(*n * sizeof *s); *l = malloc(*n * 4);
+    for (uint64_t i = 0; i < *n; i++) { (*l)[i] = (int)*(uint64_t *)p; s[i] = (const char *)p + 8; p += 8 + (*l)[i]; }
+    return s;
+}
+void tok_init(void) {
+    uint64_t n, nm, nt; int *l, *m;
+    const char **s = strings("tokenizer.ggml.tokens", &n, &l), **t = strings("tokenizer.ggml.merges", &nm, &m);
+    const int32_t *ty = (const int32_t *)kva("tokenizer.ggml.token_type", &nt); uint8_t *type = malloc(n);
+    for (uint64_t i = 0; i < n; i++) type[i] = (uint8_t)ty[i];
+    tok_set((int)n, s, l, type, (int)nm, t, m);
 }
 static int u8dec(const char *s, int *c) {
     uint8_t b = s[0];
@@ -38,7 +48,9 @@ static int u8enc(int c, char *o) {
 static int cat(int c) { // 0 symbol, 1 letter or mark, 2 number, 3 space
     if (c < 128) return ((c | 32) >= 'a' && (c | 32) <= 'z') ? 1 : (c >= '0' && c <= '9') ? 2 : (c == ' ' || (c >= 9 && c <= 13)) ? 3 : 0;
     if (c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000) return 3;
-    if ((c >= 0x660 && c <= 0x669) || (c >= 0xFF10 && c <= 0xFF19) || c == 0xB2 || c == 0xB3 || c == 0xB9) return 2;
+    if ((c >= 0x660 && c <= 0x669) || (c >= 0xFF10 && c <= 0xFF19) || c == 0xB2 || c == 0xB3 || c == 0xB9 ||
+        (c >= 0xBC && c <= 0xBE) || c == 0x2070 || (c >= 0x2074 && c <= 0x2079) || (c >= 0x2080 && c <= 0x2089) || (c >= 0x2150 && c <= 0x2189) ||
+        (c >= 0x2460 && c <= 0x249B) || (c >= 0x24EA && c <= 0x24FF) || (c >= 0x2776 && c <= 0x2793)) return 2; // fractions, sub- and superscripts, circled
     if ((c >= 0xA1 && c <= 0xBF && c != 0xAA && c != 0xB5 && c != 0xBA) || c == 0xD7 || c == 0xF7 || (c >= 0x2010 && c <= 0x2BFF) ||
         (c >= 0x3001 && c <= 0x303F) || (c >= 0xFF01 && c <= 0xFF0F) || (c >= 0xFF1A && c <= 0xFF20) || (c >= 0xFF3B && c <= 0xFF40) ||
         (c >= 0xFF5B && c <= 0xFF65) || c >= 0x1F000) return 0;
@@ -94,7 +106,7 @@ int tokenize(const char *s, int n, int special, int *out) {
     for (int i = 0; i < n;) {
         int sp = -1, sl = 0, e = special ? i : n;
         for (; e < n; e++) if (s[e] == '<') { // control tokens are matched verbatim
-            for (int t = 248000; t < nv; t++) if (vt[t] == 3 && vl[t] > sl && e + vl[t] <= n && !memcmp(s + e, vs[t], vl[t])) { sp = t; sl = vl[t]; }
+            for (int t = special0; t < nv; t++) if (vt[t] == 3 && vl[t] > sl && e + vl[t] <= n && !memcmp(s + e, vs[t], vl[t])) { sp = t; sl = vl[t]; }
             if (sp >= 0) break;
         }
         for (int j = i; j < e;) {

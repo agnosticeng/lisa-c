@@ -7,11 +7,13 @@
 // Everything is addressed by device address.
 size_t gpu_max_buffer(void); // largest single allocation, which bounds the scratch area
 int gpu_cores(void);         // the GPU's cores (40 when unknown)
-// Map the n weight files (host mappings) and allocate a zeroed scratch area of the given bytes; returns its device address.
+// Map the n weight files (host mappings; NULL: later, by gpu_file_back) and allocate a zeroed scratch area of the given bytes; returns its device address.
 uint64_t gpu_init(void *const *files, const size_t *sizes, int n, size_t scratch);
 void *gpu_host(uint64_t a);  // host view of a scratch address (unified memory)
 uint64_t gpu_file(int f);    // device address of weight file f
 void gpu_file_drop(int f);   // weight file f leaves the GPU's memory (the GPU idle): nothing reads it any more
+void gpu_file_back(int f, void *map, size_t size); // and comes back, at another address
+uint64_t gpu_scratch(size_t bytes); // another zeroed scratch area in place of the last (the GPU idle); its address, 0 if refused. 0 bytes: none
 // More resident memory, past the scratch; 0 if the device refuses. Every encoder declares it (every), or only those that
 // reach it (gpu_reach), as Splash's encoders declare only what their dispatches reach (EncoderResidency).
 uint64_t gpu_extent(size_t bytes, void **host, int every);

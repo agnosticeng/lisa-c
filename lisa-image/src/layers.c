@@ -1,0 +1,52 @@
+// lisa-image: dispatches both transformers share.
+#include "image.h"
+
+Gpu zeros;
+// Splash's dense projection, by the tile its thresholds pick (lisa-core's vision.c)
+void dense(Gpu w, int out, int in, Gpu x, Gpu y, int rows, const char *then) {
+    const int halves = 2 * ((rows + 63) / 64) * (out / 64), wide = in >= 4096 && out % 128 == 0 && halves >= 12 * gpu_cores(), eight = rows <= 64 || halves < 8 * gpu_cores();
+    const uint32_t p[4] = {(uint32_t)rows, (uint32_t)out, (uint32_t)in, 0};
+    SP(key("dense_linear_%s%s", wide ? "m64n128s4" : eight ? "m64n64s8" : "m64n64s4", then), GRID((rows + 63) / 64, out / (wide ? 128 : 64), 1, !wide && eight ? 256 : 128), p, x, w, zeros, y);
+}
+void norm(int kind, Gpu w, Gpu x, Gpu y, int rows, int width) {
+    const struct { uint32_t width; float epsilon; } p = {(uint32_t)width, 1e-6f};
+    SP(key("im_norm %d", kind), GRID(rows, 1, 1, 256), p, x, w, y);
+}
+void heads(int kind, Gpu x, Gpu w, Gpu turn, Gpu y, int rows, int n, int first, int stride) {
+    const struct { uint32_t heads, first, stride, pad; float epsilon; } p = {(uint32_t)n, (uint32_t)first, (uint32_t)stride * IM_HD, 0, 1e-6f};
+    SP(key("im_heads %d", kind), GRID(rows, n, 1, 32), p, x, w ? w : zeros, turn ? turn : zeros, y);
+}
+// The keys go in blocks that stay in the GPU's cache, where every group of rows reads them all: 16,384 rows took 1.7 times
+// as long in one pass on an M5 Max.
+void attend(const Attention *a) {
+    enum { BLOCK = 4096 };
+    for (int from = 0; from < a->keys; from += BLOCK) {
+        const int once = a->causal || !a->state, to = once || a->keys - from <= BLOCK ? a->keys : from + BLOCK;
+        const struct { uint32_t rows, keys, key_size, causal, share; float scale; uint32_t head[4], row[4], from, to, state_head, heads; } p = {
+            (uint32_t)a->rows, (uint32_t)a->keys, IM_HD, (uint32_t)a->causal, (uint32_t)a->share, 1 / sqrtf(IM_HD),
+            {(uint32_t)a->q_stride * IM_HD, (uint32_t)a->k_stride * IM_HD, (uint32_t)a->k_stride * IM_HD, IM_HD}, {IM_HD, IM_HD, IM_HD, IM_D},
+            (uint32_t)from, (uint32_t)to, (uint32_t)a->q_stride, IM_HEADS};
+        SP("im_attention", GRID((a->rows + 31) / 32, IM_HEADS, 1, 128), p, a->q, a->k, a->v, a->out, a->state ? a->state : zeros);
+        if (to == a->keys) break;
+    }
+}
+void swiglu(Gpu gate, Gpu up, int rows) {
+    const uint32_t none = 0;
+    SP("im_swiglu", GRID(rows * (IM_MLP / 1024), 1, 1, 256), none, gate, up);
+}
+void clear_rows(Gpu at, int n, int stride, int from, int to) {
+    for (int h = 0; h < n; h++) memset((char *)host(at) + ((size_t)h * stride + from) * IM_HD * 2, 0, (size_t)(to - from) * IM_HD * 2);
+}
+void dump_host(const char *name, const void *v, size_t bytes) {
+#ifdef LISA_CHECKS
+    const char *dir = getenv("LISA_IMAGE_DUMP"); char path[1100];
+    if (!dir) return;
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f || fwrite(v, 1, bytes, f) != bytes) fatal("cannot write %s", path);
+    fclose(f);
+#else
+    (void)name; (void)v; (void)bytes;
+#endif
+}
+void dump(const char *name, Gpu at, size_t bytes) { dump_host(name, host(at), bytes); }

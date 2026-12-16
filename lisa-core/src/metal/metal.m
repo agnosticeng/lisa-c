@@ -105,11 +105,16 @@ int gpu_cores(void) {
 typedef struct { uint64_t at, len; char *host; } Mem;
 static id<MTLBuffer> bufs[4356], used[260]; static Mem mem[4356]; static int nmem, nused;
 static id<MTLResidencySet> res;
-static int add(id<MTLBuffer> b, int every) {
-    if (!b || nmem == 4356 || (every && nused == 260)) return 0;
-    bufs[nmem] = b; mem[nmem++] = (Mem){b.gpuAddress, b.length, b.contents};
+static int put(int m, id<MTLBuffer> b, int every) {
+    if (!b || (every && nused == 260)) return 0;
+    bufs[m] = b; mem[m] = (Mem){b.gpuAddress, b.length, b.contents};
     if (every) used[nused++] = b;
     [res addAllocation:b]; [res commit];
+    return 1;
+}
+static int add(id<MTLBuffer> b, int every) {
+    if (nmem == 4356 || !put(nmem, b, every)) return 0;
+    nmem++;
     return 1;
 }
 static int find(uint64_t a) {
@@ -127,6 +132,9 @@ static void forget(int m) {
     bufs[m] = nil; mem[m].len = 0;
 }
 void gpu_file_drop(int f) { forget(1 + f); } // its pages stay in the page cache, which the system may reclaim; they are no longer wired
+static id<MTLBuffer> mapped(void *map, size_t size) { return [dev newBufferWithBytesNoCopy:map length:size options:SHARED deallocator:nil]; }
+void gpu_file_back(int f, void *map, size_t size) { if (!mem[1 + f].len && !put(1 + f, mapped(map, size), 1)) fatal("weight file %d does not fit a GPU buffer", f); }
+uint64_t gpu_scratch(size_t bytes) { forget(0); return bytes && put(0, [dev newBufferWithLength:bytes options:SHARED], 1) ? mem[0].at : 0; }
 void gpu_drop(uint64_t a) { forget(find(a)); }
 uint64_t gpu_extent(size_t bytes, void **h, int every) {
     if (!add([dev newBufferWithLength:bytes options:SHARED], every)) return 0;
@@ -164,7 +172,7 @@ uint64_t gpu_init(void *const *files, const size_t *sizes, int n, size_t scratch
     gpu_max_buffer(); queue = [dev newCommandQueue]; fence = [dev newFence];
     res = [dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&e]; // never attached to the queue (Splash): each encoder uses what it binds
     if (!add([dev newBufferWithLength:scratch options:SHARED], 1)) fatal("cannot allocate %.1f GiB of GPU memory", scratch / 1073741824.0);
-    for (int f = 0; f < n; f++) if (!add([dev newBufferWithBytesNoCopy:files[f] length:sizes[f] options:SHARED deallocator:nil], 1)) fatal("weight file %d does not fit a GPU buffer", f);
+    for (int f = 0; f < n; f++) if (!files[f]) nmem++; else if (!add(mapped(files[f], sizes[f]), 1)) fatal("weight file %d does not fit a GPU buffer", f);
     kickq = [dev newCommandQueue]; kickb = [dev newBufferWithLength:4 options:MTLResourceStorageModePrivate]; kick = pipeline("rkick")->p;
     resq = dispatch_queue_create("lisa.residency", DISPATCH_QUEUE_SERIAL);
     beat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, resq);
