@@ -16,7 +16,7 @@ static MTLSize size3(int x, int y, int z) { return MTLSizeMake((NSUInteger)x, (N
 // never compiled. Apple's shader cache keeps compiled libraries across runs. The bundle: each file as "\1name", the
 // numbers of the headers it needs in order, each the character '!' + its place in the bundle, a line break, its text.
 static const _Alignas(8) uint8_t k_lz[] = {
-#embed "../../build/kernels.lzma"
+#embed KERNELS // the engine's bundle, which its Makefile names
 };
 static const char *k_file[96]; static int nfile;
 static void bundle_load(void) { // libcompression opened at run time, so that nothing more links

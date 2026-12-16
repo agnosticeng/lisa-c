@@ -1,5 +1,5 @@
 // kpack: packs the kernels' Metal sources for embedding. Usage: kpack names out.min out.lzma src/kernels/...
-// A path is looked up in this project, then in ../lisa-image, whose kernels share the bundle.
+// A path is looked up in this project, then in lisa-text and lisa-image, which add their own kernels to the shared ones.
 // out.min is the bundle src/metal/metal.m reads (kept for inspection), out.lzma its size as 8 little-endian bytes, then
 // its LZMA stream. The bundle: the headers, then the units given, each as "\1name", the headers it needs in the order it
 // needs them, each the character '!' + its place in the bundle, a line break, then its text without its includes.
@@ -138,8 +138,8 @@ static File *file_of(const char *path, size_t n) {
     File *f = &files[nfile++];
     char disk[512]; size_t len;
     f->path = strndup(path, n);
-    snprintf(disk, sizeof disk, "src/%s", f->path);
-    if (access(disk, R_OK)) snprintf(disk, sizeof disk, "../lisa-image/src/%s", f->path);
+    static const char *const in[] = {"", "../lisa-text/", "../lisa-image/"};
+    for (int i = 0; i < 3; i++) { snprintf(disk, sizeof disk, "%ssrc/%s", in[i], f->path); if (!access(disk, R_OK)) break; }
     f->text = slurp(disk, &len);
     for (const char *l = f->text; l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
         if (strncmp(l, "#include \"", 10)) continue;

@@ -1,13 +1,24 @@
-# What lisa-text and lisa-image share: the GPU backend, the weight files, the tokenizer, pictures and the Metal kernels.
-# It has no library of its own: each engine compiles the sources it needs. This Makefile builds what they embed.
-# make: build/kernels.lzma. make kernels: the Metal sources compiled offline.
-KERNELS = $(wildcard src/kernels/*/*.metal ../lisa-image/src/kernels/*/*.metal)
+# What lisa-text and lisa-image share: the GPU backend, the weight files, the tokenizer, pictures and the Metal kernels
+# both dispatch. It has no library of its own: each engine compiles the sources it needs. This Makefile builds the bundles
+# of kernels they embed, these and their own: build/text.lzma, build/image.lzma, and build/lisa.lzma, all of them, for lisa.
+# make: the three. make kernels: the Metal sources compiled offline.
+SHARED = $(wildcard src/kernels/*/*.metal)
+TEXT = $(wildcard ../lisa-text/src/kernels/*/*.metal)
+IMAGE = $(wildcard ../lisa-image/src/kernels/*/*.metal)
+KERNELS = $(SHARED) $(TEXT) $(IMAGE)
 CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common
 
+all: build/text.lzma build/image.lzma build/lisa.lzma
 # The Metal sources, compiled at run time (src/metal/metal.m): lisa's kernels and the vendored ones (Apache-2.0, see
-# NOTICE), minified with the headers they include (build/kernels.min) and compressed, embedded in metal.o
-build/kernels.lzma: $(KERNELS) $(wildcard src/kernels/*/*.h) tools/names.txt build/kpack
-	build/kpack tools/names.txt build/kernels.min $@ $(KERNELS)
+# NOTICE), minified with the headers they include (build/*.min) and compressed, embedded in metal.o
+build/text.lzma: UNITS = $(SHARED) $(TEXT)
+build/image.lzma: UNITS = $(SHARED) $(IMAGE)
+build/lisa.lzma: UNITS = $(KERNELS)
+build/text.lzma: $(SHARED) $(TEXT)
+build/image.lzma: $(SHARED) $(IMAGE)
+build/lisa.lzma: $(KERNELS)
+build/%.lzma: $(wildcard src/kernels/*/*.h ../lisa-text/src/kernels/*/*.h) tools/names.txt build/kpack Makefile
+	build/kpack tools/names.txt build/$*.min $@ $(UNITS)
 build/kpack: tools/kpack.c
 	@mkdir -p build
 	clang $(CFLAGS) $< -lcompression -o $@
@@ -15,8 +26,8 @@ build/kpack: tools/kpack.c
 # make kernels: every unit compiled offline as lisa compiles it at run time, for errors and warnings at build time
 kernels: $(KERNELS)
 	@mkdir -p build/air
-	for f in $(KERNELS); do xcrun -sdk macosx metal -std=metal4.0 -O3 -Wall -Werror -Wno-sometimes-uninitialized -Isrc -c $$f -o build/air/unit.air || exit 1; done
+	for f in $(KERNELS); do xcrun -sdk macosx metal -std=metal4.0 -O3 -Wall -Werror -Wno-sometimes-uninitialized -Isrc -I../lisa-text/src -c $$f -o build/air/unit.air || exit 1; done
 
 clean:
 	rm -rf build
-.PHONY: kernels clean
+.PHONY: all kernels clean

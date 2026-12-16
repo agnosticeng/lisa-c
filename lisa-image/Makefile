@@ -4,9 +4,9 @@
 CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c metal/metal.m)
 SRC = $(filter-out src/main.c,$(wildcard src/*.c))
 HDR = src/image.h include/lisa-image.h $(wildcard ../lisa-core/src/*/*.h) Makefile
-CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common -fobjc-arc $(if $(CHECKS),-DLISA_CHECKS)
+CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common -DKERNELS='"../../build/image.lzma"' -fobjc-arc $(if $(CHECKS),-DLISA_CHECKS)
 FRAMEWORKS = -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO
-KERNELS = ../lisa-core/build/kernels.lzma
+KERNELS = ../lisa-core/build/image.lzma
 
 all: build/lisa-image
 build/lisa-image: src/main.c $(SRC) $(CORE) $(HDR) $(KERNELS)
@@ -16,7 +16,7 @@ build/check: tests/check.c $(SRC) $(CORE) $(HDR) $(KERNELS)
 	@mkdir -p build
 	clang $(CFLAGS) tests/check.c $(SRC) $(CORE) $(FRAMEWORKS) -o $@
 $(KERNELS): FORCE
-	@$(MAKE) -s -C ../lisa-core build/kernels.lzma
+	@$(MAKE) -s -C ../lisa-core build/image.lzma
 # As lisa-text builds liblisa-text.dylib: for size, as one, the interface alone exported
 SMALL = -arch arm64 -mmacosx-version-min=26.0 -Oz -flto -fno-unwind-tables -fno-asynchronous-unwind-tables
 OBJ = $(patsubst src/%,build/dylib/image/%.o,$(SRC)) $(patsubst ../lisa-core/src/%,build/dylib/core/%.o,$(CORE))

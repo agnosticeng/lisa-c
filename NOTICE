@@ -4,14 +4,14 @@ The GGUF container, the quantized block layouts (Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL,
 IQ4_XS) and the qwen4exp computation graph follow ggml / llama.cpp
 (https://github.com/ggml-org/llama.cpp, MIT License, Copyright (c) 2023-2026 The ggml
 authors), revision 74e7f44650e264c311e777cd894e24f9847dc050 (src/models/qwen4exp.cpp,
-ggml/src/ggml-cpu/ops.cpp). In lisa-core/src/kernels, common/prelude.h, linear/weights.metal,
+ggml/src/ggml-cpu/ops.cpp). In src/kernels of lisa-core and lisa-text, common/prelude.h, linear/weights.metal,
 model/qwen4.metal, model/sampling.metal and draft/ are written for this project, some after Splash's (below); every
 other file is Splash's own. The IQ4 code book values are those of ggml.
 
 The forwards run Metal kernels vendored from Splash
 (https://github.com/incoai/splash), revision 9075511356aaa9e16cd5efcc52b75aff50b16e06, licensed under the Apache
-License, Version 2.0; its full text is in LICENSE, after lisa's MIT licence. They are in
-lisa-core/src/kernels: abi/ (from Splash's runtime/metal/abi), common/ (runtime/metal/kernels/common) and, from
+License, Version 2.0; its full text is in LICENSE, after lisa's MIT licence. They are in src/kernels of
+lisa-text and, for those lisa-image dispatches too, of lisa-core: abi/ (from Splash's runtime/metal/abi), common/ (runtime/metal/kernels/common) and, from
 runtime/metal/kernels, by subject rather than in its folders: linear/ (its decode/linear_gguf_column, decode/linear_gguf_matrix,
 shared/gguf_float, shared/gguf_linear), attention/ (shared/attention_qkv, block_indexer, kv_path_commit, rope,
 sparse_attention), recurrent/ (gdn_decode is its decode/gdn, gdn_prefill its prefill/gdn; shared/state_codec), experts/
@@ -30,13 +30,13 @@ lisa's own kernels and host code follow Splash (Apache License 2.0) at the same 
   (runtime/model/GgufPreparation.cpp, NarrowToBfloat16).
 - The choice of tiles and their matrix splits (lisa-core/src/core/ops.c; runtime/ops/KernelSelection.cpp), the serial
   compute encoder and the indirect grids of the expert passes (lisa-core/src/metal/metal.m; runtime/metal/MetalBackend.mm).
-- The sharded greedy pick (lisa-core/src/kernels/model/sampling.metal, pickg and pickr; kernels/decode/sampling.metal,
+- The sharded greedy pick (lisa-text/src/kernels/model/sampling.metal, pickg and pickr; kernels/decode/sampling.metal,
   decode_sample_argmax_sharded and _reduce).
 - The paged key/value cache, its prefix cache, the int8 cached states and the QSA indexer's use
   (lisa-text/src/models/qwen4/kv.c and snapshot.c; runtime/engine/KvPool, runtime/ops/PagedAttention, BlockIndexer and
   StateCodec), and the recurrent states kept without a state per row, the kept path folded in at the start of the next
   verify from a pending tape (gdn.c; runtime/ops/GDN).
-- The DFlash2 draft (lisa-core/src/kernels/draft, lisa-text/src/models/qwen4/dflash.c): which target rows it reads
+- The DFlash2 draft (lisa-text/src/kernels/draft, lisa-text/src/models/qwen4/dflash.c): which target rows it reads
   (runtime/model/Qwen4ExpTarget.cpp), the layer graph, the two-tap dynamic convolution and its weight layout, the
   context keys and values (runtime/model/DFlashDraft.cpp, kernels/decode/draft.metal), the candidate selector's edge and
   its sharded top 16 (kernels/decode/sampling.metal, draft_select_edges and draft_select_top16_sharded), the draft's

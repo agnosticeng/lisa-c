@@ -4,8 +4,8 @@
 CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c image/image.c metal/metal.m)
 SRC = $(wildcard src/models/qwen4/*.c) src/lisa.c $(wildcard src/engine/*.c) src/chat.c
 HDR = include/lisa.h $(wildcard src/*/*.h src/models/*/*.h ../lisa-core/src/*/*.h) Makefile
-KERNELS = ../lisa-core/build/kernels.lzma
-CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common $(if $(CHECKS),-DLISA_CHECKS)
+KERNELS = ../lisa-core/build/text.lzma
+CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common -DKERNELS='"../../build/text.lzma"' $(if $(CHECKS),-DLISA_CHECKS)
 
 FRAMEWORKS = -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO
 LINK = build/liblisa-text.a $(FRAMEWORKS)
@@ -24,7 +24,7 @@ build/obj/text/%.o: src/% $(HDR)
 	clang $(CFLAGS) -c $< -o $@
 build/obj/core/metal/metal.m.o build/dylib/core/metal/metal.m.o: $(KERNELS)
 $(KERNELS): FORCE
-	@$(MAKE) -s -C ../lisa-core build/kernels.lzma
+	@$(MAKE) -s -C ../lisa-core build/text.lzma
 # One object that exports the lisa_ interface, and what src/main.c uses for its errors and checks. The engine's other
 # names (S, fail, rows...) stay out of the programs' namespace. -fno-common: without it, two globals of one name in two
 # projects silently share their memory instead of failing to link.

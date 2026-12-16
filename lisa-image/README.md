@@ -100,7 +100,7 @@ Weights are bf16, read from the mapped files in place; sums are kept in fp32.
 | `src/kernels/image/` | The kernels lisa-core does not have: `attention`, `layers`, `conv` |
 | `tests/` | `make test`: the noise, the PNG writer, pictures read and resized, the library's interface, the command line; no model needed. `make test-model`: the library drawing and editing several images |
 
-lisa-core's build embeds the kernels, so a new identifier of Metal's library goes in `lisa-core/tools/names.txt`.
+lisa-core's build packs the kernels, so a new identifier of Metal's library goes in `lisa-core/tools/names.txt`.
 
 ## Checking against the reference
 

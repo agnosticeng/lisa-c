@@ -1,8 +1,8 @@
 # lisa-text
 
 Qwen 4 inference on Apple Silicon in plain C and Metal. No dependencies beyond the system's frameworks: Metal,
-Foundation, and CoreGraphics and ImageIO to decode pictures. The GPU backend, the weight files, the tokenizer and the Metal
-kernels are in [lisa-core](../lisa-core), shared with lisa-image.
+Foundation, and CoreGraphics and ImageIO to decode pictures. The GPU backend, the weight files, the tokenizer and the few
+kernels that lisa-image dispatches too are in [lisa-core](../lisa-core).
 
 It runs the `qwen4exp` GGUF architecture of `unsloth/Qwen4-35B-A3B-GGUF` (tested with `UD-Q4_K_M`):
 - 40 blocks: 30 gated delta rule (recurrent) and 10 gated attention, over four hyper-connection streams.
@@ -42,6 +42,14 @@ WebP, GIF (its first frame), HEIC and whatever else macOS decodes.
 | `src/lisa.c`, `include/lisa.h` | The library API: the model's load, sessions, their settings |
 | `src/engine/` | What runs the sessions: prompts (`prompt.c`), decode steps (`decode.c`), DFlash2 cycles (`cycle.c`), a cycle's rows (`steps.c` their costs, `accept.c` their chances), `snapshot.c` |
 | `src/models/qwen4/` | The Qwen 4 graph: forwards (`qwen4.c`), weights and buffers (`load.c`), attention and its pages (`kv.c`), recurrent layers (`gdn.c`), PLE (`ple.c`), images and their tower (`vision.c`), mixes and experts (`blocks.c`), the draft (`dflash.c`), `snapshot.c` |
+| `src/kernels/` | Its Metal kernels, by subject; Splash's but for the files named as lisa's here (see NOTICE): |
+| `src/kernels/abi/`, `common/` | The parameters shared with the host, the tiles' code |
+| `src/kernels/linear/` | The projections of quantized weights |
+| `src/kernels/attention/` | Attention, its block indexer, RoPE, the key/value pages' commits |
+| `src/kernels/recurrent/` | The gated delta rule, prompt and decode, and its cached states' codec |
+| `src/kernels/experts/` | Routing, grouping and the expert passes |
+| `src/kernels/model/` | Hyper-connections, the n-gram embedding; lisa's `qwen4.metal` (embedding, PLE, norms, copies) and `sampling.metal` |
+| `src/kernels/draft/` | lisa's DFlash2 draft: its layers (`dflash.metal`), its verify tree (`tree.metal`) |
 | `src/chat.c` | The turn format as text (`lisa_visible`, `lisa_calls`, `lisa_reply`); it reads only `lisa_info()` |
 | `tests/stub.c` | A scripted stand-in for the engine, linked with `src/chat.c` by the lisa-code and lisa-serve tests |
 | `tools/decode_check.c` | Each session decoded alone against it decoded with others, from prompts run apart, joined or restored from captures (near ties allowed); aggregate decode speed per group size |
@@ -71,7 +79,7 @@ key/value pages and its QSA keys.
 
 ## Design
 
-The kernels of the forward are Splash's, vendored in lisa-core (see NOTICE) and dispatched as Splash plans them. Where lisa and Splash could differ, lisa does
+The kernels of the forward are Splash's, vendored here and in lisa-core (see NOTICE) and dispatched as Splash plans them. Where lisa and Splash could differ, lisa does
 what Splash does. lisa's own kernels are the glue around them: embeddings and PLE, token picks, the DFlash2 draft and
 its tree, weight repacking.
 They are trimmed copies, so a newer Splash revision has to be compared with them kernel by kernel: the
