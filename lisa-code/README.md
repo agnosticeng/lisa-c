@@ -2,18 +2,18 @@
 
 A coding agent for the terminal, run by a local model. It reads, searches and edits the files of a
 repository, runs commands, and iterates until the task is done. The model is Qwen 4 (35B-A3B), run
-in-process by the [lisa-core](../lisa-core) engine on Apple Silicon. It is written in C, with no
+in-process by the [lisa-text](../lisa-text) engine on Apple Silicon. It is written in C, with no
 library beyond the system's.
 
 It runs as `lisa code` (the repository's `make` builds `build/lisa`). On its own it also builds
-against `../lisa-core/tests/stub.c`, an engine that replays scripted replies, which the tests use.
+against `../lisa-text/tests/stub.c`, an engine that replays scripted replies, which the tests use.
 
 ## Build and run
 
 ```sh
 make                          # against the stub engine: build/stub/lisa-code
 make test                     # scripted end-to-end session in a throwaway repository
-make LISA_CORE=../lisa-core   # against lisa-core (build/liblisa.a, include/lisa.h): build/lisa/lisa-code
+make LISA_TEXT=../lisa-text   # against lisa-text (build/liblisa-text.a, include/lisa.h): build/lisa/lisa-code
 ```
 
 ```sh
@@ -125,11 +125,11 @@ summary.
 | `src/main.c` | Command line, workspace and sandbox setup, the interactive loop |
 | `src/agent.c` | Prompt building from `lisa_info()`, the loop that decodes some agents while others run commands, tool-call parsing, display |
 | `src/tools.c` | `read`, `write`, `edit`, `bash`, path confinement and the sandbox profile |
-| `src/lisa.h` | The engine interface lisa-code needs (a copy until lisa-core ships it) |
+| `src/lisa.h` | The engine interface lisa-code needs (a copy until lisa-text ships it) |
 | `src/stub.c` | A scripted stand-in engine for building and testing without a model |
-| `docs/lisa-core-interface.md` | What lisa-core must provide, and in which order |
+| `docs/lisa-text-interface.md` | What lisa-text must provide, and in which order |
 
 ## Limits
 
 - Esc interrupts the agent and kills its commands; otherwise commands stop at their timeout.
-- The stub engine is not a model. Real runs need the lisa-core library.
+- The stub engine is not a model. Real runs need the lisa-text library.

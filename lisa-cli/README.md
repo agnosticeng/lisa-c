@@ -7,7 +7,7 @@ The `lisa` command, and the code the tools share: the terminal interface of `lis
 lisa                       # on a terminal: choose the command and a model
 lisa code                  # the coding agent (the default command; see ../lisa-code)
 lisa serve --port 8080     # the OpenAI-compatible server (see ../lisa-serve)
-lisa run -p "Hello" -n 64  # the engine's own generation command (see ../lisa-core)
+lisa run -p "Hello" -n 64  # the engine's own generation command (see ../lisa-text)
 lisa image -p "A red fox"  # an image from a prompt (see ../lisa-image)
 lisa models                # the supported models in the Hugging Face cache, as -m takes them
 ```
@@ -47,4 +47,4 @@ make test    # text helpers; help and dispatch; `lisa models` on a fake cache; t
 ```
 
 In the stub build `lisa run` and `lisa image` are stand-ins that print their arguments (`tests/run_main.c`): they need
-the engine itself. The real `lisa`, on lisa-core, is built by the repository's Makefile.
+the engine itself. The real `lisa`, on lisa-text, is built by the repository's Makefile.

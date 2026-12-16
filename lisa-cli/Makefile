@@ -1,13 +1,13 @@
 # make        the `lisa` command against the stub engine (scripted replies, no model): build/stub/lisa
 # make test   its checks: the terminal text helpers, the commands, `lisa models` and the launcher (in a pty)
-# `lisa run` and `lisa image` are stand-ins here (tests/run_main.c). The real `lisa`, on the lisa-core engine, is built by the
+# `lisa run` and `lisa image` are stand-ins here (tests/run_main.c). The real `lisa`, on the lisa-text engine, is built by the
 # Makefile at the repository root.
 all: bin
 UI = $(wildcard src/ui/*.c)
 CODE = $(addprefix ../lisa-code/src/,agent.c tools.c)
-HDR = $(wildcard src/*.h src/ui/*.h ../lisa-code/src/*.h) ../lisa-core/include/lisa.h
-ENGINE = ../lisa-core/tests/stub.c ../lisa-core/src/chat.c
-CFLAGS = -O2 -Wall -fno-common -Wextra -Wno-unused-parameter -I../lisa-core/include -Isrc
+HDR = $(wildcard src/*.h src/ui/*.h ../lisa-code/src/*.h) ../lisa-text/include/lisa.h
+ENGINE = ../lisa-text/tests/stub.c ../lisa-text/src/chat.c
+CFLAGS = -O2 -Wall -fno-common -Wextra -Wno-unused-parameter -I../lisa-text/include -Isrc
 OUT = build/stub
 
 bin: $(OUT)/lisa

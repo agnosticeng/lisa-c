@@ -1,4 +1,4 @@
-// lisa-code: a coding agent in the terminal, on a local model run in-process by the lisa-core engine.
+// lisa-code: a coding agent in the terminal, on a local model run in-process by the lisa-text engine.
 // It works in place, in the current directory; commands run sandboxed to the project.
 #include "agent.h"
 #include "ui.h"

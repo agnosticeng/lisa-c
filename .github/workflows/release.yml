@@ -1,6 +1,6 @@
 # Builds lisa on a published release (or by hand) and attaches the artifacts to the release:
 #   lisa-cli-<tag>-macos-arm64.tar.gz     the lisa command (code, serve, run, image), LICENSE and NOTICE
-#   lisa-engine-<tag>-macos-arm64.tar.gz  liblisa.dylib and its interface lisa.h, LICENSE and NOTICE (for an app that
+#   lisa-text-<tag>-macos-arm64.tar.gz    liblisa-text.dylib and its interface lisa.h, LICENSE and NOTICE (for an app that
 #                                         loads the engine at run time)
 #   lisa-image-<tag>-macos-arm64.tar.gz   liblisa-image.dylib and its interface lisa-image.h, LICENSE and NOTICE (the
 #                                         same, for images from prompts)
@@ -38,20 +38,20 @@ jobs:
       - name: Toolchain
         run: xcodebuild -version && xcrun -sdk macosx --show-sdk-version
       - name: Build
-        run: make -j"$(sysctl -n hw.ncpu)" && make -C lisa-core lib && make -C lisa-image lib
+        run: make -j"$(sysctl -n hw.ncpu)" && make -C lisa-text lib && make -C lisa-image lib
       - name: Test
         run: make test
       - name: Package
         run: |
-          cli="lisa-cli-$TAG-macos-arm64" engine="lisa-engine-$TAG-macos-arm64" image="lisa-image-$TAG-macos-arm64"
-          mkdir -p "dist/$cli" "dist/$engine" "dist/$image"
+          cli="lisa-cli-$TAG-macos-arm64" text="lisa-text-$TAG-macos-arm64" image="lisa-image-$TAG-macos-arm64"
+          mkdir -p "dist/$cli" "dist/$text" "dist/$image"
           cp build/lisa LICENSE NOTICE "dist/$cli/"
-          cp lisa-core/build/liblisa.dylib lisa-core/include/lisa.h LICENSE NOTICE "dist/$engine/"
+          cp lisa-text/build/liblisa-text.dylib lisa-text/include/lisa.h LICENSE NOTICE "dist/$text/"
           cp lisa-image/build/liblisa-image.dylib lisa-image/include/lisa-image.h LICENSE NOTICE "dist/$image/"
           cd dist
           tar -czf "$cli.tar.gz" "$cli"
-          tar -czf "$engine.tar.gz" "$engine"
+          tar -czf "$text.tar.gz" "$text"
           tar -czf "$image.tar.gz" "$image"
-          shasum -a 256 "$cli.tar.gz" "$engine.tar.gz" "$image.tar.gz" > SHA256SUMS
+          shasum -a 256 "$cli.tar.gz" "$text.tar.gz" "$image.tar.gz" > SHA256SUMS
       - name: Upload
         run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --repo agnosticeng/lisa-c

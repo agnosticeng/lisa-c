@@ -17,7 +17,7 @@ build/check: tests/check.c $(SRC) $(CORE) $(HDR) $(KERNELS)
 	clang $(CFLAGS) tests/check.c $(SRC) $(CORE) $(FRAMEWORKS) -o $@
 $(KERNELS): FORCE
 	@$(MAKE) -s -C ../lisa-core build/kernels.lzma
-# As lisa-core builds liblisa.dylib: for size, as one, the interface alone exported
+# As lisa-text builds liblisa-text.dylib: for size, as one, the interface alone exported
 SMALL = -arch arm64 -mmacosx-version-min=26.0 -Oz -flto -fno-unwind-tables -fno-asynchronous-unwind-tables
 OBJ = $(patsubst src/%,build/dylib/image/%.o,$(SRC)) $(patsubst ../lisa-core/src/%,build/dylib/core/%.o,$(CORE))
 build/dylib/image/%.o: src/% $(HDR)

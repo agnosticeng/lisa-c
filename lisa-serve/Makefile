@@ -1,21 +1,21 @@
 # make                           against the stub engine (scripted replies, no model): build/stub/lisa-serve
-# make LISA_CORE=../lisa-core    against the lisa-core engine: build/lisa/lisa-serve
+# make LISA_TEXT=../lisa-text    against the lisa-text engine: build/lisa/lisa-serve
 all: bin
 SRC = $(wildcard src/*.c) ../lisa-cli/src/util.c
-HDR = $(wildcard src/*.h) ../lisa-cli/src/util.h ../lisa-core/include/lisa.h
-CFLAGS = -O2 -Wall -fno-common -Wextra -Wno-unused-parameter -I../lisa-core/include -I../lisa-cli/src
+HDR = $(wildcard src/*.h) ../lisa-cli/src/util.h ../lisa-text/include/lisa.h
+CFLAGS = -O2 -Wall -fno-common -Wextra -Wno-unused-parameter -I../lisa-text/include -I../lisa-cli/src
 
-ifdef LISA_CORE
+ifdef LISA_TEXT
 OUT = build/lisa
-LIB = $(LISA_CORE)/build/liblisa.a
+LIB = $(LISA_TEXT)/build/liblisa-text.a
 DEPS = $(LIB)
 ENGINE = $(LIB) -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO
 $(LIB): FORCE
-	$(MAKE) -C $(LISA_CORE) lib
+	$(MAKE) -C $(LISA_TEXT) lib
 else
 OUT = build/stub
-DEPS = ../lisa-core/tests/stub.c ../lisa-core/src/chat.c
-ENGINE = ../lisa-core/tests/stub.c ../lisa-core/src/chat.c
+DEPS = ../lisa-text/tests/stub.c ../lisa-text/src/chat.c
+ENGINE = ../lisa-text/tests/stub.c ../lisa-text/src/chat.c
 endif
 
 bin: $(OUT)/lisa-serve
@@ -24,7 +24,7 @@ $(OUT)/lisa-serve: $(SRC) $(HDR) $(DEPS) Makefile
 	clang $(CFLAGS) $(SRC) $(ENGINE) -o $@
 
 test:
-	$(MAKE) LISA_CORE=
+	$(MAKE) LISA_TEXT=
 	sh tests/run.sh
 
 clean:

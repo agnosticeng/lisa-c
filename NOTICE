@@ -21,7 +21,7 @@ formats lisa dispatches, their include paths follow this layout, and each modifi
 of every kept kernel is unchanged. lisa's host code dispatches them as
 Splash's runtime does (runtime/ops/LinearGguf.cpp, MoE.cpp; runtime/model/Qwen4ExpTarget.cpp): the hyper-connection
 norm with its deferred combine, the gguf_column and gguf_matrix projections and fused segments, the float router,
-route selection, verified grouping, expert passes and combine (lisa-core/src/models/qwen4: qwen4.c, blocks.c, gdn.c, kv.c, ple.c; lisa-core/src/core/ops.c, sp_proj and sp_fused; lisa-core/src/metal/metal.m, gpu_sp).
+route selection, verified grouping, expert passes and combine (lisa-text/src/models/qwen4: qwen4.c, blocks.c, gdn.c, kv.c, ple.c; lisa-core/src/core/ops.c, sp_proj and sp_fused; lisa-core/src/metal/metal.m, gpu_sp).
 
 lisa's own kernels and host code follow Splash (Apache License 2.0) at the same revision in these parts:
 - The GGUF image of a quantized weight and its repack (lisa-core/src/kernels/linear/weights.metal, repack;
@@ -33,22 +33,22 @@ lisa's own kernels and host code follow Splash (Apache License 2.0) at the same 
 - The sharded greedy pick (lisa-core/src/kernels/model/sampling.metal, pickg and pickr; kernels/decode/sampling.metal,
   decode_sample_argmax_sharded and _reduce).
 - The paged key/value cache, its prefix cache, the int8 cached states and the QSA indexer's use
-  (lisa-core/src/models/qwen4/kv.c and snapshot.c; runtime/engine/KvPool, runtime/ops/PagedAttention, BlockIndexer and
+  (lisa-text/src/models/qwen4/kv.c and snapshot.c; runtime/engine/KvPool, runtime/ops/PagedAttention, BlockIndexer and
   StateCodec), and the recurrent states kept without a state per row, the kept path folded in at the start of the next
   verify from a pending tape (gdn.c; runtime/ops/GDN).
-- The DFlash2 draft (lisa-core/src/kernels/draft, lisa-core/src/models/qwen4/dflash.c): which target rows it reads
+- The DFlash2 draft (lisa-core/src/kernels/draft, lisa-text/src/models/qwen4/dflash.c): which target rows it reads
   (runtime/model/Qwen4ExpTarget.cpp), the layer graph, the two-tap dynamic convolution and its weight layout, the
   context keys and values (runtime/model/DFlashDraft.cpp, kernels/decode/draft.metal), the candidate selector's edge and
   its sharded top 16 (kernels/decode/sampling.metal, draft_select_edges and draft_select_top16_sharded), the draft's
   token subsets (runtime/model/QwenHybridLayout.hpp), its af4g64 weights (runtime/model/DraftCheckpoint.cpp; load.c,
   bf16_af4), the verify tree's best-first growth, preorder rows and 16-row cap (ops::DraftSelector::addVerifyRows,
   draft_select_tree), and its prompt-lookup chain (runtime/model/LookupProposals.cpp).
-- A draft cycle's rows (lisa-core/src/engine): the step costs and the choice they make (steps.c;
+- A draft cycle's rows (lisa-text/src/engine): the step costs and the choice they make (steps.c;
   runtime/model/StepCosts.cpp), the acceptance model and the lookup rates, with their fitted tables (accept.c;
   VerifyBudget, LookupAcceptance), the draft layers run ahead and the rows capped by the tokens left (dflash.c;
   runtime/model/Runtime.cpp).
 - Images (revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d): the vision tower's graph and tile choice
-  (lisa-core/src/models/qwen4/vision.c; runtime/ops/Vision.cpp, DenseLinear), the images' rows and RoPE positions in a
+  (lisa-text/src/models/qwen4/vision.c; runtime/ops/Vision.cpp, DenseLinear), the images' rows and RoPE positions in a
   prompt (the same file; runtime/model/Runtime.cpp), their preparation (lisa-core/src/image/image.c; server/images.py) and
   the data URLs a server takes (lisa-serve/src/render.c; server/images.py). The resize follows Pillow's bicubic filter
   (https://github.com/python-pillow/Pillow, MIT-CMU License), written anew.

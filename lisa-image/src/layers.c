@@ -2,7 +2,7 @@
 #include "image.h"
 
 Gpu zeros;
-// Splash's dense projection, by the tile its thresholds pick (lisa-core's vision.c)
+// Splash's dense projection, by the tile its thresholds pick (lisa-text's vision.c)
 void dense(Gpu w, int out, int in, Gpu x, Gpu y, int rows, const char *then) {
     const int halves = 2 * ((rows + 63) / 64) * (out / 64), wide = in >= 4096 && out % 128 == 0 && halves >= 12 * gpu_cores(), eight = rows <= 64 || halves < 8 * gpu_cores();
     const uint32_t p[4] = {(uint32_t)rows, (uint32_t)out, (uint32_t)in, 0};

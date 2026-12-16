@@ -1,4 +1,4 @@
-// lisa serve: an OpenAI-compatible HTTP server on the lisa-core engine. POST /v1/chat/completions (streamed or not,
+// lisa serve: an OpenAI-compatible HTTP server on the lisa-text engine. POST /v1/chat/completions (streamed or not,
 // with tools and reasoning), GET /v1/models, GET /health. One thread: each loop takes the requests that arrived
 // (request.c, render.c), prefills one chunk of a waiting prompt, then every running completion decodes in the same
 // lisa_decode step (steps.c) and streams what it wrote (reply.c). Prompts leave cached states at Splash's points
