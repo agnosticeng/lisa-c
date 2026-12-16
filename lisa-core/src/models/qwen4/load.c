@@ -248,4 +248,6 @@ const lisa_chat q4_chat = {
     .tool_open = "<tool_call>",
     .tool_close = "</tool_call>",
     .sampler = {.temperature = 0, .top_p = 1},
+    .image_open = "<|vision_start|>",
+    .image_close = "<|vision_end|>",
 };

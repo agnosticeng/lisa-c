@@ -15,7 +15,9 @@ curl localhost:8080/v1/chat/completions -d '{"messages":[{"role":"user","content
   `frequency_penalty`, `repetition_penalty`, `logit_bias`; `max_tokens` (or `max_completion_tokens`), `min_tokens`,
   `ignore_eos`, `stop`; `stream_options.include_usage`. A trailing assistant message is continued (a prefill that
   ends inside a word lets the model choose how the word goes on).
-- What the server cannot honour is refused with a 400, never ignored: `n` above 1, images, `audio`, `functions`,
+- Images: `image_url` parts in any message, as `data:` URLs in base64 (32 MB each at most), read by the model's own
+  vision tower (see lisa-core's README for the file it needs). The prompt cache covers them.
+- What the server cannot honour is refused with a 400, never ignored: `n` above 1, images by web address, content parts that are neither text nor images, `audio`, `functions`,
   `prediction`, `web_search_options`, an effort the model does not have.
 - `GET /v1/models`, `GET /health`.
 

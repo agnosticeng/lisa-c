@@ -64,6 +64,16 @@ int lisa_tokenize(const char *text, int len, int special, int *out, int cap) {
     free(t);
     return n;
 }
+int lisa_image(const void *data, size_t bytes, int tok[LISA_IMAGE_ROWS]) {
+    const char *why;
+    jmp_buf jb;
+    if (setjmp(jb)) { fatal_jmp = NULL; return fail("%s", fatal_msg); }
+    fatal_jmp = &jb;
+    const int n = q4_image(data, bytes, tok, &why);
+    fatal_jmp = NULL;
+    return n < 0 ? fail("%s", why) : n;
+}
+void lisa_image_free(const int *tok) { q4_image_free(tok); }
 int lisa_piece(int tok, char *buf, int cap) { return tok_piece(tok, buf, cap); }
 int lisa_eog(int tok) { return tok == Q4_EOS || tok == Q4_EOT; }
 

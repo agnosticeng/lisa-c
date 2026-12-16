@@ -180,7 +180,7 @@ kernel void dtree(constant A &a [[buffer(0)]], uint2 tg [[threadgroup_position_i
         if (!a.i[5]) atomic_store_explicit(slot, 0u, memory_order_relaxed); // i5: the trees are laid again from the same chain (q4_dlay)
         const int m = int(key >> 24), at = int(key & 0xffffffu);
         int n = 0;
-        if (m >= 3) for (; n < min(deepest, 15) && at + 1 + n <= base; n++) chain[n] = tk[at + 1 + n];
+        if (m >= 3) for (; n < min(deepest, 15) && at + 1 + n <= base && tk[at + 1 + n] >= 0; n++) chain[n] = tk[at + 1 + n];
         chained = n; mlen = m;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);

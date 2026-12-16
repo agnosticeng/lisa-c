@@ -20,7 +20,10 @@ static void head(uint64_t res, const Ten *n, const Ten *d, const Ten *u, int T, 
     } else RUN("pick", T, 1, 1024, .p = {G.lg, to, G.smp, !after && children ? G.ttr + MAXL * TTR_L * 4 : 0}, .i = {nv, after, row0, NV, Q4_EOS, Q4_EOT});
 }
 #define RESIDUAL(res, row) ((res) + (uint64_t)(row) * 4 * D * 4)
-static void embed(int T, uint64_t to) { RUN(key("embed %d", W.temb->ty), T, 1, 64, .p = {ga(W.temb), G.tok, to}, .i = {0, rowb(W.temb)}); }
+static void embed(int T, uint64_t to) {
+    RUN(key("embed %d", W.temb->ty), T, 1, 64, .p = {ga(W.temb), G.tok, to}, .i = {0, rowb(W.temb)});
+    image_rows(T, to);
+}
 
 void q4_forward(int T, int out) {
     lanes_of(T);

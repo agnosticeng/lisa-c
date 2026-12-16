@@ -12,7 +12,7 @@ OUT = build/$(if $(CHECKS),checks,$(if $(DEBUG),debug,obj))
 OBJ = $(patsubst %,$(OUT)/%.o,$(SRC))
 
 build/lisa$(if $(CHECKS),-checks,$(if $(DEBUG),-debug)): $(OBJ)
-	clang $(CFLAGS) $^ $(if $(DEBUG)$(CHECKS),,$(SMALL)) -framework Metal -framework Foundation -o $@
+	clang $(CFLAGS) $^ $(if $(DEBUG)$(CHECKS),,$(SMALL)) -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO -o $@
 $(OUT)/%.o: % $(HDR)
 	@mkdir -p $(@D)
 	clang $(CFLAGS) $(MAIN) -c $< -o $@

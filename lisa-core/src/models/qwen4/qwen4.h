@@ -4,7 +4,7 @@
 #include "../../core/ops.h"
 #include "../../../include/lisa.h"
 
-enum { Q4_EOS = 248044, Q4_EOT = 248046, Q4_ROWS = LISA_PROMPT_ROWS }; // turn ends; most rows in one forward
+enum { Q4_EOS = 248044, Q4_EOT = 248046, Q4_IMAGE = 248056, Q4_ROWS = LISA_PROMPT_ROWS }; // turn ends; what the PLE reads at an image's rows; most rows in one forward
 extern int q4_ctx;       // tokens per session
 extern int q4_dflash;    // a DFlash2 draft is loaded: every target forward captures the hidden rows it reads
 enum { Q4_DBLOCK = 8, Q4_DRING = 2048 }; // a DFlash2 block's rows (the anchor and 7 proposals), the context positions it reads
@@ -50,6 +50,15 @@ const char *q4_identity(void); // the model, its file sizes and the cache format
 // 3 every row's pick into q4_picks.
 void q4_forward(int T, int out);
 void q4_verify(int T); // a forward that keeps its per-row recurrent states, for q4_restore; every row's pick into q4_picks
+// Images (vision.c). q4_image: lisa_image, -1 with *err set when the picture cannot be read. Before a prompt of n tokens
+// after session s's len: whether every image it reaches is known (q4_images_known); then, its tokens in place, its images
+// found (images_scan) and, before a forward of the rows [from, to), those encoded, its first session's
+// with `first` (q4_images_encode; 0: what it encoded for the forward is gone, begin again).
+int q4_image(const void *data, size_t bytes, int *tok, const char **err);
+void q4_image_free(const int *tok);
+int q4_images_known(int s, int len, const int *tok, int n);
+void images_scan(int s, int end);
+int q4_images_encode(int s, int from, int to, int first);
 // MTP block: row j pairs its token with h row j, the residual of the position before (q4_h). out as above (0 to 2).
 void q4_mtp(int T, uint64_t h, int out);
 void q4_mtp_head(int T, uint64_t res); // the MTP head on T residual rows: each row's pick after it in its session

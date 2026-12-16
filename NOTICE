@@ -15,7 +15,8 @@ lisa-core/src/kernels: abi/ (from Splash's runtime/metal/abi), common/ (runtime/
 runtime/metal/kernels, by subject rather than in its folders: linear/ (its decode/linear_gguf_column, decode/linear_gguf_matrix,
 shared/gguf_float, shared/gguf_linear), attention/ (shared/attention_qkv, block_indexer, kv_path_commit, rope,
 sparse_attention), recurrent/ (gdn_decode is its decode/gdn, gdn_prefill its prefill/gdn; shared/state_codec), experts/
-(shared/moe, moe_gguf) and model/ (shared/hyper_connection, ngram_embedding). Changes made for lisa: the files are trimmed to the kernels and weight
+(shared/moe, moe_gguf) and model/ (shared/hyper_connection, ngram_embedding). vision/ (shared/vision, dense_attention, dense_linear, normalization), common/dense_epilogue.h and
+abi/DenseAttention.h and DenseLinear.h are from revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d. Changes made for lisa: the files are trimmed to the kernels and weight
 formats lisa dispatches, their include paths follow this layout, and each modified file says so at its top; the code
 of every kept kernel is unchanged. lisa's host code dispatches them as
 Splash's runtime does (runtime/ops/LinearGguf.cpp, MoE.cpp; runtime/model/Qwen4ExpTarget.cpp): the hyper-connection
@@ -46,5 +47,10 @@ lisa's own kernels and host code follow Splash (Apache License 2.0) at the same 
   runtime/model/StepCosts.cpp), the acceptance model and the lookup rates, with their fitted tables (accept.c;
   VerifyBudget, LookupAcceptance), the draft layers run ahead and the rows capped by the tokens left (dflash.c;
   runtime/model/Runtime.cpp).
+- Images (revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d): the vision tower's graph and tile choice
+  (lisa-core/src/models/qwen4/vision.c; runtime/ops/Vision.cpp, DenseLinear), the images' rows and RoPE positions in a
+  prompt (the same file; runtime/model/Runtime.cpp), their preparation (lisa-core/src/image/image.c; server/images.py) and
+  the data URLs a server takes (lisa-serve/src/render.c; server/images.py). The resize follows Pillow's bicubic filter
+  (https://github.com/python-pillow/Pillow, MIT-CMU License), written anew.
 
 The model weights are not part of this repository; see the checkpoint's own licence.

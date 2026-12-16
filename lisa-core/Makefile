@@ -1,12 +1,13 @@
 # make: build/lisa, the command line. make lib: the engine as a library (include/lisa.h), build/liblisa.a to link and
 # build/liblisa.dylib for an app that loads it at run time (dlopen); a release ships the second.
 # make check: build/decode_check (see tools/decode_check.c). make kernels: the Metal sources compiled offline.
-ENGINE = src/core/checks.c src/core/ops.c src/gguf/gguf.c src/tokenizer/tokenizer.c $(wildcard src/models/qwen4/*.c) src/metal/metal.m
+ENGINE = src/core/checks.c src/core/ops.c src/gguf/gguf.c src/tokenizer/tokenizer.c src/image/image.c $(wildcard src/models/qwen4/*.c) src/metal/metal.m
 KERNELS = $(wildcard src/kernels/*/*.metal)
 HDR = include/lisa.h $(wildcard src/*/*.h src/models/*/*.h)
 CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common $(if $(CHECKS),-DLISA_CHECKS)
 
-LINK = build/liblisa.a -framework Metal -framework Foundation
+FRAMEWORKS = -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO
+LINK = build/liblisa.a $(FRAMEWORKS)
 build/lisa: src/main.c build/liblisa.a $(HDR)
 	clang $(CFLAGS) src/main.c $(LINK) -o $@
 build/decode_check: tools/decode_check.c build/liblisa.a include/lisa.h
@@ -42,7 +43,7 @@ build/liblisa.a: $(OBJ)
 # as the lisa command is (the top Makefile)
 SMALL = -arch arm64 -mmacosx-version-min=26.0 -Oz -flto -fno-unwind-tables -fno-asynchronous-unwind-tables
 build/liblisa.dylib: $(patsubst build/obj/%,build/dylib/%,$(OBJ))
-	clang -dynamiclib $(SMALL) $^ -Wl,-exported_symbol,'_lisa_*' -framework Metal -framework Foundation \
+	clang -dynamiclib $(SMALL) $^ -Wl,-exported_symbol,'_lisa_*' $(FRAMEWORKS) \
 	  -Wl,-dead_strip,-x,-no_data_const,-no_function_starts,-no_compact_unwind,-no_data_in_code_info \
 	  -install_name @rpath/liblisa.dylib -o $@
 	codesign --force --sign - $@

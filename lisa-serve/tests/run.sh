@@ -120,7 +120,7 @@ r=$(api '{"messages":[{"role":"user","content":"'"$big"' a third one? '"$qs"'"}]
 printf "%s\n" "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); u=d["usage"]; c=u["prompt_tokens_details"]["cached_tokens"]; assert c==4096, u' || fail "disk cache: $r"
 # what cannot be honoured is refused, never ignored
 for body in '{"n":2,"messages":[{"role":"user","content":"x"}]}' \
-            '{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]}]}' \
+            '{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AA","format":"wav"}}]}]}' \
             '{"tool_choice":{"type":"function","function":{"name":"nope"}},"messages":[{"role":"user","content":"x"}],'"$tools"'}' \
             '{"response_format":{"type":"xml"},"messages":[{"role":"user","content":"x"}]}' \
             '{"reasoning_effort":"medium","messages":[{"role":"user","content":"x"}]}' \
@@ -130,4 +130,11 @@ for body in '{"n":2,"messages":[{"role":"user","content":"x"}]}' \
             '{"functions":[{"name":"f","parameters":{}}],"messages":[{"role":"user","content":"x"}]}'; do
   [ "$(curl -s -o /dev/null -w '%{http_code}' "localhost:$port/v1/chat/completions" -d "$body")" = 400 ] || fail "not refused: $body"
 done
+# images: 64 tokens each, between the text; a repeated prompt is cached, another image at the same place is not
+img() { api '{"max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"What is this? '"$(printf 'y%.0s' $(seq 1 300))"'"},{"type":"image_url","image_url":{"url":"'"$1"'"}},{"type":"text","text":"'"$(printf 'z%.0s' $(seq 1 100))"'"}]}]}'; }
+cached() { python3 -c 'import json,sys; u=json.load(sys.stdin)["usage"]; print(u["prompt_tokens"], u["prompt_tokens_details"]["cached_tokens"])'; }
+one=$(img data:image/png\;base64,QUJD | cached); again=$(img data:image/png\;base64,QUJD | cached); other=$(img data:image/png\;base64,QUJE | cached)
+[ "${one% *}" = "${other% *}" ] && [ "${again#* }" -gt 400 ] && [ "${other#* }" -lt 400 ] || fail "images: $one, $again, $other"
+img https://example.com/a.png | grep -q "only data: image URLs" || fail "remote image"
+img data:image/png\;base64,QUJ* | grep -q "not valid base64" || fail "bad base64"
 echo "PASS serve"

@@ -17,7 +17,7 @@ matmul2d matmul2d_descriptor max maximum mb mc md mem_device mem_flags mem_none 
 memory_order_relaxed memory_order_seq_cst metal metal_stdlib metal_tensor mi min mn mode most mpp ms mt multiply
 multiply_accumulate mv mx my n2 namespace nan nc next ni nl no noinline normalized ns nullptr numeric_limits nv o0 o1
 odd offset offsets ok on op operator or order origin other out p0 p1 pa packed packed_uint4 params pb pc pk plane pm
-point popcount pos pr pragma precise prev pt ptr push pv q0 qc qh ql qs r0 rank rate reinterpret_cast relaxed
+point popcount pow pos pr pragma precise prev pt ptr push pv q0 qc qh ql qs r0 rank rate reinterpret_cast relaxed
 remaining res reserved resident result return rint rm row rows rq rs rsqrt rt run s0 s1 s2 s3 safe sb sc scalar scale
 se second select self sg sh sign simd_all simd_any simd_ballot simd_broadcast simd_max simd_min
 simd_prefix_exclusive_sum simd_prefix_inclusive_sum simd_shuffle simd_shuffle_up simd_shuffle_xor simd_sum simd_vote
@@ -45,5 +45,9 @@ prefill_gdn_gate_vh32_f32 prefill_gdn_prepare_vh32 prefill_gdn_scan_vh32 repack 
 rope_build_tree_tables rowcopy state_dequantize state_quantize tobf verify_gdn_fold_exact_vh32
 verify_gdn_fused_vh32_f32 verify_gdn_fused_vh32_f32_r16 verify_gdn_fused_vh32_f32_sg16
 verify_gdn_fused_vh32_f32_sg16_r16 wcopy
+dense_attention_72 dense_linear_m64n64s8 dense_linear_m64n64s8_gelu_tanh dense_linear_m64n64s8_gelu_erf
+dense_linear_m64n64s8_residual dense_linear_m64n64s4 dense_linear_m64n64s4_gelu_tanh dense_linear_m64n64s4_gelu_erf
+dense_linear_m64n64s4_residual dense_linear_m64n128s4 dense_linear_m64n128s4_gelu_tanh dense_linear_m64n128s4_gelu_erf
+dense_linear_m64n128s4_residual image_rows norm_layer vision_patchify vision_prepare_positions vision_qkv_prepare
 # Names pasted together with ##:
 SPLASH_STORE_MAXIMA_int8_t

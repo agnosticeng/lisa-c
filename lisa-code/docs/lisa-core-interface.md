@@ -7,7 +7,7 @@ interface is [`src/lisa.h`](../src/lisa.h): lisa-code builds against a copy of i
 ## Packaging
 
 - `make lib` in lisa-core produces `build/liblisa.a` and `include/lisa.h`. lisa-code links it with
-  `make LISA_CORE=../lisa-core` (plus `-framework Metal -framework Foundation`).
+  `make LISA_CORE=../lisa-core` (plus `-framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO`).
 - The library has no `main`, never writes to stdout (the agent owns the terminal), and returns errors
   where it can instead of exiting: at least `lisa_load` (missing model, too little RAM).
 - The Metal kernels must be found without a path relative to the working directory, because the agent
@@ -47,6 +47,7 @@ data, not code: no Jinja on either side.
 | `open[role]`, `close[role]` for system, user, assistant, tool | `<|im_start|>user\n` ... `<|im_end|>\n`; the assistant close is `\n` (after the `<|im_end|>` token the model wrote); the tool close is `\n<|im_end|>\n` |
 | `think_open`, `think_close` | `<think>`, `</think>` |
 | `efforts` (default first), `effort` | `high`, `xhigh`, `low`, `off`; `Reasoning effort is set to %s.` |
+| `image_open`, `image_close` | `<|vision_start|>`, `<|vision_end|>`, around an image's tokens (`lisa_image`); NULL for a model that reads no images |
 | `tools_intro`, `tools_outro`, `tools_spaced` | the text around the `<tools>` block in the template; schemas with `json.dumps` spacing |
 | `tool_style`, `tool_open`, `tool_close` | `LISA_TOOLS_XML`, `<tool_call>`, `</tool_call>` |
 | `sampler` | the model's recommended sampling |

@@ -40,6 +40,8 @@ static const lisa_chat chat = {
     .tool_open = "<tool_call>",
     .tool_close = "</tool_call>",
     .sampler = {.temperature = 0, .top_p = 1},
+    .image_open = "<",
+    .image_close = ">",
 };
 
 const lisa_chat *lisa_info(void) { return &chat; }
@@ -82,6 +84,16 @@ int lisa_fork(int s) {
     if (d >= 0) for (int i = 0; i < S[s].n; i++) push(&S[d], S[s].tok[i]);
     return d;
 }
+
+// Images: any bytes, 64 tokens that differ for other bytes.
+int lisa_image(const void *data, size_t bytes, int tok[LISA_IMAGE_ROWS]) {
+    unsigned h = 5381;
+    if (!bytes) { err = "could not process image"; return -1; }
+    for (size_t i = 0; i < bytes; i++) h = h * 33 + ((const unsigned char *)data)[i];
+    for (int i = 0; i < 64; i++) tok[i] = (int)(h + (unsigned)i) | (int)(1u << 31);
+    return 64;
+}
+void lisa_image_free(const int *tok) { (void)tok; }
 
 // Snapshots: the tokens alone.
 int lisa_save(int s, const char *path) {

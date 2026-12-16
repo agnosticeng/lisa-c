@@ -222,9 +222,9 @@ static void index_rows(Layer *L, uint64_t keys, int T, int sparse) {
     const uint32_t p[2] = {(uint32_t)n, (uint32_t)T};
     SP("block_indexer_project", GRID(decoding ? kcv[L->idx == natt - 1].cap : T, 5, n, 128), p, G.ixq, G.ixr, ga(L->ixqn), G.rcos, G.rsin, G.qsq, keys, LANES);
 }
-static void block_records(uint64_t to, uint32_t first, uint32_t n) {
+static void block_records(uint64_t to, int s, uint32_t first, uint32_t n) {
     Block *k = host(to);
-    for (uint32_t i = 0; i < n; i++) { const uint32_t at = (first / 4 + i) * 4; k[i] = (Block){at, {at, at, at}}; }
+    for (uint32_t i = 0; i < n; i++) { k[i].position = (first / 4 + i) * 4; position(s, (int)k[i].position, k[i].rope); }
 }
 static void block_lists(const struct KvCommit *c, int T) {
     const int n = c->n, rows = c->cap;
@@ -248,7 +248,7 @@ static int index_prompt(Layer *L, int r, int T) {
         const uint64_t keys = G.qsp + (uint64_t)c->lane[l].first * 256, pending = kv_pend(s, r, 0);
         q = (IndexParams){p0, (uint32_t)n, count, 0, 512, mask_words, mask_words * 32, (uint32_t)r * extent_pages * KPI, 1.0f};
         if (count) {
-            block_records(rec, p0, count);
+            block_records(rec, s, p0, count);
             SP("block_indexer_pool", GRID((int)count, 1, 1, 128), q, rec, keys, pending, ga(L->ixkn), G.ropf, at_session(G.kit, s));
             rec += count * sizeof(Block);
         }
@@ -277,7 +277,7 @@ static int index_decode(Layer *L, int r, int T) {
     for (int l = 0; l < n; l++) {
         const uint32_t a = c->anchor[l], end = (a + (uint32_t)cap) / 4;
         p.first_position[l] = a; p.counts[l] = end - a / 4;
-        block_records(rec + (uint64_t)l * 4 * sizeof(Block), a, p.counts[l]);
+        block_records(rec + (uint64_t)l * 4 * sizeof(Block), c->lane[l].s, a, p.counts[l]);
         sparse |= end > 512; if (a / 4 > hist) hist = a / 4;
     }
     index_rows(L, keys, T, (int)sparse);
@@ -342,15 +342,15 @@ void kv_start(int g, int T) {
         c->anchor[l] = (uint32_t)at; c->keep[l] = (uint32_t)lane[l].n - 1; c->bound[l] = (uint32_t)(decoding ? c->cap : lane[l].n);
         need(lane[l].s, at, at + (int)c->bound[l]);
     }
-    if (decoding) { // each lane's rows from its anchor
+    if (decoding && !image_rows(T, 0)) { // each lane's rows from its anchor, text alone
         struct { uint32_t lanes, rows; float scale; uint32_t anchors[MAXL]; } p = {(uint32_t)nlane, (uint32_t)T, 1.0f, {0}};
-        memcpy(p.anchors, c->anchor, sizeof p.anchors);
+        for (int l = 0; l < nlane; l++) { uint32_t at[3]; position(c->lane[l].s, (int)c->anchor[l], at); p.anchors[l] = at[0]; }
         SP("rope_build_tree_tables", GRID(c->cap, nlane, 1, 32), p, LANES, TREE, G.ropf, G.rcos, G.rsin);
         return;
     }
     const uint64_t pos = ring_at(G.krpos, TM * 12);
     uint32_t *at = host(pos);
-    for (int t = 0; t < T; t++) at[3 * t] = at[3 * t + 1] = at[3 * t + 2] = (uint32_t)r[2 * t + 1];
+    for (int t = 0; t < T; t++) position(r[2 * t], r[2 * t + 1], at + 3 * t);
     const struct { uint32_t target_rows, draft_rows; float scale; } p = {(uint32_t)T, 0, 1.0f};
     SP("rope_build_tables", GRID((T * 32 + 255) / 256, 1, 1, 256), p, pos, pos, G.ropf, G.ropf, G.rcos, G.rsin, G.rcos, G.rsin);
 }

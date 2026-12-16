@@ -1,20 +1,7 @@
-// lisa serve: a request's messages and tools as the prompt's tokens, by the model's chat template.
+// lisa serve: a request's messages, their images and its tools as the prompt's tokens, by the model's chat template.
 #include "serve.h"
 #include <stdlib.h>
 #include <string.h>
-
-// The text of a message's content: a string, or the text parts of an array. 0, or -1 for a part that is not text
-// (an image: the engine reads text only so far, and dropping the part would answer a question nobody asked).
-static int content(Buf *b, const J *m) {
-    J *c = jget(m, "content");
-    if (c && c->t == JSTR) bputs(b, c->s);
-    else if (c && c->t == JARR) for (J *p = c->kid; p; p = p->next) {
-        const char *ty = jstr(p, "type"), *t = jstr(p, "text");
-        if (ty && strcmp(ty, "text")) return -1;
-        if (t) bputs(b, t);
-    }
-    return 0;
-}
 
 // JSON with Python json.dumps spacing (", " and ": "), as chat templates write tool schemas.
 static void spaced(Buf *b, const char *s, size_t n) {
@@ -57,13 +44,81 @@ int *tokens(const char *text, int special, int *n) {
     }
     return t;
 }
-static void add(Buf *b, int *n, int **t, const char *text, int special) { // template and data in one token list
+static void add(int *n, int **t, const char *text, int special) { // template and data in one token list
     int k, *x = tokens(text, special, &k);
     *t = realloc(*t, sizeof(int) * (*n + k + 1));
     memcpy(*t + *n, x, sizeof(int) * k);
     *n += k;
     free(x);
-    (void)b;
+}
+
+// A data: URL's bytes, its base64 as lenient as Splash's: wrapped or not, standard or URL-safe, padded or not. NULL
+// with *err set otherwise.
+enum { IMAGE_MAX = 32 << 20 };
+static unsigned char *data_url(const char *url, size_t *n, const char **err) {
+    static const char *const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const char *p = url && !strncmp(url, "data:", 5) ? strchr(url, ',') : NULL, *b64 = url ? strstr(url, ";base64") : NULL;
+    if (!url || strncmp(url, "data:", 5)) { *err = "only data: image URLs are supported"; return NULL; }
+    if (!p || !b64 || b64 > p) { *err = "image data URLs must be base64-encoded"; return NULL; }
+    signed char value[256];
+    memset(value, -1, sizeof value);
+    for (int i = 0; i < 64; i++) value[(unsigned char)digits[i]] = (signed char)i;
+    value['-'] = 62; value['_'] = 63;
+    unsigned char *out = malloc(strlen(p) / 4 * 3 + 4);
+    unsigned bits = 0; int digit = 0, pad = 0;
+    *n = 0;
+    for (p++; *p; p++) {
+        if (strchr(" \n\r\t\f\v", *p)) continue;
+        if (*p == '=') { pad++; continue; }
+        const int v = value[(unsigned char)*p];
+        if (v < 0 || pad) { pad = 9; break; }
+        bits = bits << 6 | (unsigned)v;
+        if (digit++ % 4) out[(*n)++] = (unsigned char)(bits >> (6 - 2 * ((digit - 1) % 4)));
+    }
+    if (pad > 2 || digit % 4 == 1 || (pad && (digit + pad) % 4)) *err = "image data URL is not valid base64";
+    else if (*n > IMAGE_MAX) *err = "image exceeds the size limit";
+    else return out;
+    free(out);
+    return NULL;
+}
+// An image part ({"image_url": {"url": ...}} or {"image_url": ...}) as the prompt's tokens; the request holds it.
+static int image(Slot *x, int *n, int **t, const J *part, const char **err) {
+    const char *url = jstr(jget(part, "image_url"), "url");
+    size_t bytes;
+    if (!chat->image_open) { *err = "image input is not supported: the model reads text only"; return -1; }
+    unsigned char *data = data_url(url ? url : jstr(part, "image_url"), &bytes, err);
+    if (!data) return -1;
+    int *tok = malloc(sizeof(int) * LISA_IMAGE_ROWS), k = lisa_image(data, bytes, tok);
+    free(data);
+    if (k < 0) { *err = lisa_error(); free(tok); return -1; }
+    x->images = realloc(x->images, sizeof *x->images * (size_t)(x->nimages + 1));
+    x->images[x->nimages++] = tok;
+    add(n, t, chat->image_open, 1);
+    *t = realloc(*t, sizeof(int) * (size_t)(*n + k + 1));
+    memcpy(*t + *n, tok, sizeof(int) * (size_t)k);
+    *n += k;
+    add(n, t, chat->image_close, 1);
+    return 0;
+}
+// A message's content, a string or an array of text and image parts in their order; -1 for a part of another type
+// (dropping it would answer a question nobody asked).
+static int content(Slot *x, int *n, int **t, const J *m, const char **err) {
+    J *c = jget(m, "content");
+    Buf b = {0};
+    int bad = 0;
+    if (c && c->t == JSTR) bputs(&b, c->s);
+    else if (c && c->t == JARR) for (J *p = c->kid; p && !bad; p = p->next) {
+        const char *ty = jstr(p, "type"), *s = jstr(p, "text");
+        if (ty && !strcmp(ty, "image_url")) {
+            if (b.n) add(n, t, b.p, 0);
+            bfree(&b); b = (Buf){0};
+            bad = image(x, n, t, p, err);
+        } else if (ty && strcmp(ty, "text")) bad = -1, *err = "a content part is neither text nor image_url";
+        else if (s) bputs(&b, s);
+    }
+    if (!bad && b.n) add(n, t, b.p, 0);
+    bfree(&b);
+    return bad;
 }
 
 static void tool_call_xml(Buf *b, const J *call) {
@@ -81,9 +136,10 @@ static void tool_call_xml(Buf *b, const J *call) {
     bprintf(b, "</function>\n%s", chat->tool_close);
 }
 
-// The request's conversation as tokens; data (message text) is tokenized without control tokens.
+// The conversation of x's request as tokens, its images held by x; data (message text) is tokenized without control tokens.
 // *head: tokens up to the end of the system prompt and tools (0: none); *gen: tokens before the generation prompt.
-int *render_prompt(const J *req, int notools, int *n, int *think, int *prefill, int *head, int *gen, const char **err) {
+int *render_prompt(Slot *x, int *n, int *think, int *prefill, int *head, int *gen, const char **err) {
+    const J *req = x->req;
     J *msgs = jget(req, "messages"), *tools = jget(req, "tools");
     if (!msgs || msgs->t != JARR || !msgs->kid) { *err = "messages must be a non-empty array"; return NULL; }
     const char *effort = jstr(req, "reasoning_effort");
@@ -105,12 +161,11 @@ int *render_prompt(const J *req, int notools, int *n, int *think, int *prefill, 
     *think = chat->think_open && !off;
     int *t = NULL;
     *n = 0; *head = 0;
-    Buf b = {0};
-    add(&b, n, &t, chat->start, 1);
+    add(n, &t, chat->start, 1);
     J *m = msgs->kid;
     const char *role = jstr(m, "role");
     int has_sys = role && (!strcmp(role, "system") || !strcmp(role, "developer"));
-    int has_tools = !notools && tools && tools->t == JARR && tools->kid;
+    int has_tools = !x->nocalls && tools && tools->t == JARR && tools->kid;
     J *last = msgs->kid;
     while (last->next) last = last->next;
     const char *lr = jstr(last, "role");
@@ -120,51 +175,47 @@ int *render_prompt(const J *req, int notools, int *n, int *think, int *prefill, 
     *prefill = lr && !strcmp(lr, "assistant") && !jget(last, "tool_calls") && !(ag && ag->t == JBOOL && ag->n);
     if (*prefill) *think = 0;
     if (has_sys || has_tools || (chat->effort && effort)) {
-        add(&b, n, &t, chat->open[LISA_SYSTEM], 1);
-        if (chat->effort && effort) { Buf e = {0}; bprintf(&e, chat->effort, effort); add(&b, n, &t, e.p, 1); bfree(&e); }
+        add(n, &t, chat->open[LISA_SYSTEM], 1);
+        if (chat->effort && effort) { Buf e = {0}; bprintf(&e, chat->effort, effort); add(n, &t, e.p, 1); bfree(&e); }
         if (has_sys) {
-            Buf c = {0};
-            if (content(&c, m)) { *err = "image input is not supported: the engine reads text only"; bfree(&c); free(t); return NULL; }
-            add(&b, n, &t, bstr(&c), 0); bfree(&c); m = m->next;
+            if (content(x, n, &t, m, err)) { free(t); return NULL; }
+            m = m->next;
         }
         if (has_tools) {
-            add(&b, n, &t, chat->tools_intro, 1);
+            add(n, &t, chat->tools_intro, 1);
             Buf s = {0};
             for (J *k = tools->kid; k; k = k->next) {
                 if (chat->tools_spaced) spaced(&s, k->raw, k->rawn); else bput(&s, k->raw, k->rawn);
                 bputs(&s, "\n");
             }
-            add(&b, n, &t, s.p, 0);
+            add(n, &t, s.p, 0);
             bfree(&s);
-            add(&b, n, &t, chat->tools_outro, 1);
+            add(n, &t, chat->tools_outro, 1);
         }
-        add(&b, n, &t, chat->close[LISA_SYSTEM], 1);
+        add(n, &t, chat->close[LISA_SYSTEM], 1);
         *head = *n;
     }
     for (; m; m = m->next) {
         role = jstr(m, "role");
         if (!role) { *err = "a message has no role"; free(t); return NULL; }
-        Buf c = {0};
-        if (content(&c, m)) { *err = "image input is not supported: the engine reads text only"; bfree(&c); free(t); return NULL; }
         if (!strcmp(role, "assistant")) {
-            add(&b, n, &t, lisa_reply(1), 1);
-            add(&b, n, &t, bstr(&c), 0);
-            if (*prefill && m == last) { bfree(&c); break; } // left open: the reply continues it
+            add(n, &t, lisa_reply(1), 1);
+            if (content(x, n, &t, m, err)) { free(t); return NULL; }
+            if (*prefill && m == last) break; // left open: the reply continues it
             J *calls = jget(m, "tool_calls");
             for (J *k = calls && calls->t == JARR ? calls->kid : NULL; k; k = k->next) {
-                Buf x = {0}; tool_call_xml(&x, k); add(&b, n, &t, x.p, 1); bfree(&x);
+                Buf x = {0}; tool_call_xml(&x, k); add(n, &t, x.p, 1); bfree(&x);
             }
-            add(&b, n, &t, eog_text, 1);
-            add(&b, n, &t, chat->close[LISA_ASSISTANT], 1);
+            add(n, &t, eog_text, 1);
+            add(n, &t, chat->close[LISA_ASSISTANT], 1);
         } else {
             int r = !strcmp(role, "tool") ? LISA_TOOL : !strcmp(role, "user") ? LISA_USER : LISA_SYSTEM;
-            add(&b, n, &t, chat->open[r], 1);
-            add(&b, n, &t, bstr(&c), 0);
-            add(&b, n, &t, chat->close[r], 1);
+            add(n, &t, chat->open[r], 1);
+            if (content(x, n, &t, m, err)) { free(t); return NULL; }
+            add(n, &t, chat->close[r], 1);
         }
-        bfree(&c);
     }
     *gen = *n;
-    if (!*prefill) add(&b, n, &t, lisa_reply(off), 1);
+    if (!*prefill) add(n, &t, lisa_reply(off), 1);
     return t;
 }

@@ -6,7 +6,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-uint8_t *fmap[3]; size_t fsz[3], fdat[3];
+uint8_t *fmap[4]; size_t fsz[4], fdat[4];
 static Ten ten[2048]; static int nten;
 static struct { const char *k; int kl, ty; const uint8_t *v; } kvs[128]; static int nkv;
 static Ten *ten_new(int f) {
@@ -81,6 +81,7 @@ static void hf_snap(const char *id, char *dir, size_t n) {
     fclose(f);
     snprintf(dir, n, "%s/snapshots/%.*s", repo, (int)strcspn(ref, "\n"), ref);
 }
+static char model_dir[1024];
 int gguf_open(const char *model) {
     char path[1024]; glob_t g = {0};
     snprintf(path, sizeof path, "%s", model);
@@ -92,10 +93,24 @@ int gguf_open(const char *model) {
         snprintf(path, sizeof path, "%s", g.gl_pathv[0]); globfree(&g);
     }
     gguf(0, path);
+    const char *name = strrchr(path, '/');
+    snprintf(model_dir, sizeof model_dir, "%.*s", name ? (int)(name - path) : 1, name ? path : ".");
     char *shard = strstr(path, "00001-of-");
     if (!shard) return 1;
     shard[4] = '2'; gguf(1, path);
     return 2;
+}
+
+int gguf_vision(void) {
+    char path[1100]; glob_t g = {0};
+    snprintf(path, sizeof path, "%s/mmproj*.gguf", model_dir); // BF16 sorts before F16 and F32
+    if (glob(path, 0, 0, &g) || !g.gl_pathc) {
+        snprintf(path, sizeof path, "%s/../mmproj*.gguf", model_dir);
+        if (glob(path, 0, 0, &g) || !g.gl_pathc) fatal("no vision file (mmproj-*.gguf) beside the model: it reads no images");
+    }
+    snprintf(path, sizeof path, "%s", g.gl_pathv[0]); globfree(&g);
+    gguf(3, path);
+    return 3;
 }
 
 static char *text(const char *path) { // a small file's text

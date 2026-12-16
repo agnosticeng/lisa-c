@@ -159,6 +159,12 @@ int kv_pages_io(int s, int n, FILE *f, int write, int ref);
 void kv_copy(int d, int s, int n);
 void kv_drop(int s);
 
+// vision.c. The sessions' images: forgotten; a token's RoPE position (time, row, column);
+// the current forward's image rows (into the embeddings at `to`, or only whether there are any)
+void images_clear(int s);
+void position(int s, int p, uint32_t to[3]);
+int image_rows(int T, uint64_t to);
+
 // snapshot.c
 void copy(uint64_t from, uint64_t to, size_t bytes); // a dispatch, 16 bytes at least
 int part_io(void *p, size_t n, FILE *f, int write); // n bytes at p written to f or read from it; -1 when short

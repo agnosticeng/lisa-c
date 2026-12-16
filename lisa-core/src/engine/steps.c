@@ -75,7 +75,7 @@ static int chain(int s, int most, float *c) {
         while (m < 64 && m <= j && tk[j - m] == tk[len - m]) m++;
         if (m > match) match = m, at = j;
     }
-    for (; at >= 0 && n < most && at + n < len; n++) c[n] = p *= (float)lookup_rate(sampled(s), match, n, 3);
+    for (; at >= 0 && n < most && at + n < len && tk[at + 1 + n] >= 0; n++) c[n] = p *= (float)lookup_rate(sampled(s), match, n, 3);
     return n;
 }
 typedef struct { float c; int lane; } Chance;

@@ -34,7 +34,7 @@ static const struct { const char *prefix, *unit; } units[] = {
     {"gguf_float_", "linear/gguf_float"}, {"moe_expert_gguf_", "experts/moe_gguf"}, {"moe_", "experts/moe"},
     {"hyper_connection_", "model/hyper_connection"}, {"block_indexer_", "attention/block_indexer"}, {"attention_q8_qkv", "attention/attention_qkv"},
     {"attention_q8_commit", "attention/kv_path_commit"}, {"attention_", "attention/sparse_attention"}, {"verify_gdn_", "recurrent/gdn_decode"},
-    {"prefill_gdn_", "recurrent/gdn_prefill"}, {"rope_", "attention/rope"}, {"state_", "recurrent/state_codec"}, {"ngram_", "model/ngram_embedding"}};
+    {"prefill_gdn_", "recurrent/gdn_prefill"}, {"rope_", "attention/rope"}, {"dense_attention_", "vision/dense_attention"}, {"dense_linear_", "vision/dense_linear"}, {"norm_layer", "vision/layer_norm"}, {"state_", "recurrent/state_codec"}, {"ngram_", "model/ngram_embedding"}};
 double gpu_compile_s;
 static id<MTLLibrary> library(const char *fn) {
     static struct { char key[96]; id<MTLLibrary> lib; } libs[48]; static int nlibs;
@@ -120,12 +120,14 @@ enum { SHARED = MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntr
 size_t gpu_max_buffer(void) { if (!dev) dev = MTLCreateSystemDefaultDevice(); return dev.maxBufferLength; }
 void *gpu_host(uint64_t a) { return mem[0].host + (a - mem[0].at); }
 uint64_t gpu_file(int f) { if (!mem[1 + f].len) fatal("weight file %d is no longer in GPU memory", f); return mem[1 + f].at; }
-void gpu_file_drop(int f) { // its pages stay in the page cache, which the system may reclaim; they are no longer wired
-    if (!mem[1 + f].len) return;
-    [res removeAllocation:bufs[1 + f]]; [res commit];
-    for (int i = 0; i < nused; i++) if (used[i] == bufs[1 + f]) { used[i] = used[--nused]; used[nused] = nil; break; }
-    bufs[1 + f] = nil; mem[1 + f].len = 0;
+static void forget(int m) {
+    if (!mem[m].len) return;
+    [res removeAllocation:bufs[m]]; [res commit];
+    for (int i = 0; i < nused; i++) if (used[i] == bufs[m]) { used[i] = used[--nused]; used[nused] = nil; break; }
+    bufs[m] = nil; mem[m].len = 0;
 }
+void gpu_file_drop(int f) { forget(1 + f); } // its pages stay in the page cache, which the system may reclaim; they are no longer wired
+void gpu_drop(uint64_t a) { forget(find(a)); }
 uint64_t gpu_extent(size_t bytes, void **h, int every) {
     if (!add([dev newBufferWithLength:bytes options:SHARED], every)) return 0;
     *h = mem[nmem - 1].host;

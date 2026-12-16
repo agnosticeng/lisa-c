@@ -27,8 +27,8 @@ static void gather(void *ctx, size_t part) { // 64 rows
         uint64_t ctxt[3];
         for (int k = 0, cut = 0; k < 3; k++) { // the token and the two before it, none past a turn's end
             const int q = pos - k, id = q < 0 ? Q4_EOS : tok[tree && q >= base ? base + path[q - base] : q];
-            cut |= k && (id < 0 || id == Q4_EOS);
-            ctxt[k] = cut ? Q4_EOS : (uint64_t)(int64_t)id;
+            cut |= k && id == Q4_EOS;
+            ctxt[k] = cut ? Q4_EOS : id < 0 ? Q4_IMAGE : (uint64_t)id;
         }
         for (int h = 0; h < 16; h++) {
             uint64_t mixed = ctxt[0] * hash[0] ^ ctxt[1] * hash[1];

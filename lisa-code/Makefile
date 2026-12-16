@@ -11,7 +11,7 @@ ifdef LISA_CORE
 OUT = build/lisa
 LIB = $(LISA_CORE)/build/liblisa.a
 DEPS = $(LIB)
-ENGINE = $(LIB) -framework Metal -framework Foundation
+ENGINE = $(LIB) -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO
 $(LIB): FORCE
 	$(MAKE) -C $(LISA_CORE) lib
 else

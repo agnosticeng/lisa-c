@@ -16,6 +16,7 @@ void gpu_file_drop(int f);   // weight file f leaves the GPU's memory (the GPU i
 // reach it (gpu_reach), as Splash's encoders declare only what their dispatches reach (EncoderResidency).
 uint64_t gpu_extent(size_t bytes, void **host, int every);
 void gpu_reach(uint64_t a);
+void gpu_drop(uint64_t a);   // an extent given back (the GPU idle)
 
 // Run a kernel. key: its name, then its function constants (unsigned, in order), separated by blanks; the pipeline is
 // built at the key's first use. Buffer i is bound at device address b[i]; the parameters (par, plen bytes) go where an

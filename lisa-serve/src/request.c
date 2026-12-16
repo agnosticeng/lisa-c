@@ -19,7 +19,8 @@ static void models(int fd) {
 
 void slot_free(Slot *x) {
     for (int k = 0; k < x->nstop; k++) free(x->stop[k]);
-    free(x->stop); free(x->ptok); bfree(&x->text); jfree(x->req); schema_free(x->schema); free(x->force);
+    for (int k = 0; k < x->nimages; k++) { lisa_image_free(x->images[k]); free(x->images[k]); }
+    free(x->images); free(x->stop); free(x->ptok); bfree(&x->text); jfree(x->req); schema_free(x->schema); free(x->force);
     free(x->count); free(x->seen); free(x->bias_tok); free(x->bias);
     bfree(&x->lpe); bfree(&x->pend); free(x->lpbeg); free(x->lpend); free(x->lpoff);
     free(x);
@@ -119,7 +120,7 @@ static void completion(int fd, const char *body) {
     Slot *x = calloc(1, sizeof *x);
     x->req = req; x->early = -1;
     if (options(x, req, &err)) { error(fd, 400, err); slot_free(x); return; }
-    int np, think, prefill, head, gen, *tok = render_prompt(req, x->nocalls, &np, &think, &prefill, &head, &gen, &err);
+    int np, think, prefill, head, gen, *tok = render_prompt(x, &np, &think, &prefill, &head, &gen, &err);
     if (!tok) { error(fd, 400, err); slot_free(x); return; }
     if (x->rep != 1) {
         x->seen = calloc(lisa_vocab(), 1);

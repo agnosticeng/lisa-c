@@ -16,6 +16,7 @@ typedef struct {
     int head, replay;           // where its prefill keeps its head's state and its replay point (next_point), 0: none
     long uid;                   // which request: the owner of its rolling checkpoints
     lisa_sampler smp;
+    int **images, nimages;      // the prompt's images, as lisa_image gave each: held until the request ends
     J *req;                     // the request: its tools' schemas type the call arguments
     int exact;                  // the server picks every token (sampling, logprobs, a schema, a forced call)
     Sampling sp;
@@ -47,7 +48,7 @@ extern const lisa_chat *chat;
 extern const char *model_id;
 extern char eog_text[64];
 int *tokens(const char *text, int special, int *n);
-int *render_prompt(const J *req, int notools, int *n, int *think, int *prefill, int *head, int *gen, const char **err);
+int *render_prompt(Slot *x, int *n, int *think, int *prefill, int *head, int *gen, const char **err);
 
 // cache.c
 extern long mem_used, mem_max;

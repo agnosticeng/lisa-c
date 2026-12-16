@@ -45,6 +45,8 @@ typedef struct {
     const char *tool_open;       // marks a tool call in the reply, e.g. "<tool_call>"
     const char *tool_close;      // e.g. "</tool_call>"
     lisa_sampler sampler;        // the model's recommended sampling
+    const char *image_open;      // before an image's tokens (lisa_image); NULL: the model reads no images
+    const char *image_close;     // after them
 } lisa_chat;
 
 const lisa_chat *lisa_info(void); // after lisa_load
@@ -121,6 +123,16 @@ int lisa_append_joined(int n, const LisaPrompt *p);
 int lisa_tokenize(const char *text, int len, int special, int *out, int cap);
 int lisa_piece(int tok, char *buf, int cap); // bytes of one token (UTF-8 may split across tokens); returns the length
 int lisa_eog(int tok);                       // 1 for tokens that end a turn: <|im_end|>, <|endoftext|>
+
+// An image (PNG, JPEG, WebP, GIF, HEIC...: the encoded file's bytes) as tokens of a prompt, written to tok; their count,
+// or -1 (lisa_error). They go between the template's image_open and image_close, and through every call as text tokens do:
+// they are ids below 0, the same for the same file, different for any other, so a prefix of equal tokens holds equal
+// images. The engine keeps the picture until lisa_image_free(tok), and for some time after for reuse: a lisa_append that
+// reaches rows of an image it no longer has fails. The model's vision file (mmproj-*.gguf, in the model file's directory
+// or the one above) is read at the first call, which fails without one.
+enum { LISA_IMAGE_ROWS = 4096 }; // most tokens of an image
+int lisa_image(const void *data, size_t bytes, int tok[LISA_IMAGE_ROWS]);
+void lisa_image_free(const int *tok);
 
 // Prefill: append tokens to session s and run them through the model. Picks no token: the next lisa_decode samples the
 // one after them from the kept logits, with its sampler. 0 on success, -1 if the context is full.

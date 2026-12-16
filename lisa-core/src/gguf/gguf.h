@@ -7,9 +7,10 @@
 // or 0: of irp rows (every expert's, rounded up to 64), perm its rows' order (the kernel repack's i3), ir0 a view's first
 // row (a multiple of 64: whole plane tiles). inj: a hyper mix's injection weights.
 typedef struct { char name[64]; int ty, f; int64_t ne[4]; uint64_t off, to, img, inj; int irp, perm, ir0; } Ten;
-extern uint8_t *fmap[3];                // mapped files: the GGUF shards, then a draft
-extern size_t fsz[3], fdat[3];          // mapped sizes, data section offsets
+extern uint8_t *fmap[4];                // mapped files: the GGUF shards, then a draft; the vision file the last
+extern size_t fsz[4], fdat[4];          // mapped sizes, data section offsets
 int gguf_open(const char *model);       // a .gguf path, or a Hugging Face cache id org/name:QUANT; returns the files mapped
+int gguf_vision(void);                  // the model's vision tower: mmproj*.gguf beside its file or in the directory above; its file number
 const void *kv(const char *k);          // a key's value, after its type
 const void *kva(const char *k, uint64_t *n); // an array's elements and count
 int64_t kvi(const char *k);             // integer metadata

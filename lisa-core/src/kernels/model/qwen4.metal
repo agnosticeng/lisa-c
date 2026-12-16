@@ -3,11 +3,18 @@
 
 // Token embedding into the four streams. p0 table, p1 tokens, p2 residual; i1 row bytes.
 kernel void embed(constant A &a [[buffer(0)]], uint t [[threadgroup_position_in_grid]], ushort c [[thread_index_in_threadgroup]]) {
-    int tok = SES(a.p[1], const int, t)[RCELL(t)];
+    int tok = max(SES(a.p[1], const int, t)[RCELL(t)], 0); // an image's row (below 0): image_rows writes it next
     float w[32];
     deq32(P(const uchar, 0) + (long)tok * a.i[1], c, w);
     device float *r = P(float, 2) + t * 8192 + c * 32;
     for (int s = 0; s < 4; s++) for (int i = 0; i < 32; i++) r[s * 2048 + i] = w[i];
+}
+
+// An image's rows (bf16, p0) into the four streams of the residual p1 from row i0 on. Grid rows, 128 threads.
+kernel void image_rows(constant A &a [[buffer(0)]], uint t [[threadgroup_position_in_grid]], ushort ti [[thread_index_in_threadgroup]]) {
+    device const bfloat4 *x = (device const bfloat4 *)a.p[0] + t * 512;
+    device float4 *r = (device float4 *)a.p[1] + (t + a.i[0]) * 2048;
+    for (int c = ti; c < 512; c += 128) for (int s = 0; s < 4; s++) r[s * 512 + c] = float4(x[c]);
 }
 
 #pragma METAL fp math_mode(relaxed)

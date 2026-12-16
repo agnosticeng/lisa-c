@@ -15,12 +15,15 @@ static int run_prompts(int n, const LisaPrompt *p) {
     static int rs[Q4_ROWS], rp[Q4_ROWS];
     for (int k = 0; k < n; k++)
         if (S[p[k].s].len + p[k].n + DEPTH + 4 > q4_ctx) return fail("context full (%d + %d of %d tokens)", S[p[k].s].len, p[k].n, q4_ctx);
+    for (int k = 0; k < n; k++)
+        if (!q4_images_known(p[k].s, S[p[k].s].len, p[k].tok, p[k].n)) return fail("session %d's prompt holds an image lisa_image did not make", p[k].s);
     settle(); // the GPU may still be writing these sessions' drafts
     lg_none();
     for (int k = 0; k < n; k++) {
         const int s = p[k].s;
         chances_reset(s); unfresh(s); sampler(s);
         memcpy(q4_tokens(s) + S[s].len, p[k].tok, sizeof(int) * (size_t)p[k].n);
+        images_scan(s, S[s].len + p[k].n);
     }
     const int s0 = p->s, keep = S[s0].exact; // an exact session keeps the target's logits: the MTP head would overwrite them
     for (int at = 0, last = 0, prev = -1; !last; at += Q4_ROWS) {
@@ -28,6 +31,8 @@ static int run_prompts(int n, const LisaPrompt *p) {
         for (int k = 0; k < n; k++) for (int t = at; t < p[k].n && T < Q4_ROWS; t++) rs[T] = p[k].s, rp[T++] = S[p[k].s].len + t;
         last = n > 1 || at + T == p->n;
         for (int k = 0; k < n; k++) q4_cap[k] = p[k].at;
+        for (int k = 0; k < n; k++) // the MTP block reads a row ahead
+            if (!q4_images_encode(p[k].s, S[p[k].s].len + at, S[p[k].s].len + (n > 1 ? p[k].n : at + T + 1), !k)) k = -1;
         gpu_begin();
         rows(T, rs, rp); q4_forward(T, last);
         memset(q4_cap, 0, sizeof q4_cap);

@@ -1,7 +1,7 @@
 # lisa-core
 
-Qwen 4 inference on Apple Silicon in plain C and Metal. No dependencies beyond the system Metal and Foundation
-frameworks.
+Qwen 4 inference on Apple Silicon in plain C and Metal. No dependencies beyond the system's frameworks: Metal,
+Foundation, and CoreGraphics and ImageIO to decode pictures.
 
 It runs the `qwen4exp` GGUF architecture of `unsloth/Qwen4-35B-A3B-GGUF` (tested with `UD-Q4_K_M`):
 - 40 blocks: 30 gated delta rule (recurrent) and 10 gated attention, over four hyper-connection streams.
@@ -10,7 +10,28 @@ It runs the `qwen4exp` GGUF architecture of `unsloth/Qwen4-35B-A3B-GGUF` (tested
 - The MTP block (`blk.40`) for speculative decoding, or a DFlash2 draft (`incoai/Qwen4-35B-A3B-DFlash2`) in its place.
 - QSA sparse attention up to the model's 1,048,576-token context.
 
-Text only (the vision projector is not run yet). Greedy or sampled decoding, both with MTP or DFlash2 drafts.
+- Images in prompts, through the checkpoint's vision tower.
+
+Text out only. Greedy or sampled decoding, both with MTP or DFlash2 drafts.
+
+## Images
+
+`lisa run --image photo.jpg -p "What is this?"`, `lisa_image` in the library, `image_url` parts in `lisa serve`. PNG, JPEG,
+WebP, GIF (its first frame), HEIC and whatever else macOS decodes.
+
+- The vision tower's weights are the checkpoint's `mmproj-*.gguf`. lisa looks for it beside the model file and in the
+  directory above, reads it at the first image (about 0.1 s once the file is in the page cache, 1 GB of memory) and never
+  downloads it. Text alone never loads it.
+- An image is resized to sides that are multiples of 32 pixels, 65,536 to 4,194,304 pixels in all, and gives one token
+  per 32 x 32 pixels: 1024 x 1024 is 1,024 tokens. The preparation matches Splash's to the byte, except for JPEG (macOS's
+  decoder is not libjpeg) and pictures in colour spaces other than RGB and grey.
+- The tower runs once per image, when a prompt first reaches it: 26 ms for 512 x 512, 155 ms for 1024 x 1024, 1.6 s for
+  2048 x 2048 on an M5 Max. Its attention is over the whole image, so the time grows faster than the pixels.
+  Its rows are bit-identical to Splash's on Splash's five reference inputs.
+- An image's tokens are ids below 0 made of the file's digest, so cached prefixes, forks and saved states tell images
+  apart with no format of their own.
+- Next-token distributions after image prompts (2,000 and 6,500 tokens, 65 positions each) are as close to Splash's
+  (mean KL 0.018 and 0.044) as Splash's int8 and bf16 caches are to each other (0.018 and 0.033).
 
 ## Layout
 
@@ -19,7 +40,7 @@ Text only (the vision projector is not run yet). Greedy or sampled decoding, bot
 | `src/main.c` | Command line: sessions, prompt processing, serial / MTP / multi-session decoding |
 | `src/lisa.c`, `include/lisa.h` | The library API: the model's load, sessions, their settings |
 | `src/engine/` | What runs the sessions: prompts (`prompt.c`), decode steps (`decode.c`), DFlash2 cycles (`cycle.c`), a cycle's rows (`steps.c` their costs, `accept.c` their chances), `snapshot.c` |
-| `src/models/qwen4/` | The Qwen 4 graph: forwards (`qwen4.c`), weights and buffers (`load.c`), attention and its pages (`kv.c`), recurrent layers (`gdn.c`), PLE (`ple.c`), mixes and experts (`blocks.c`), the draft (`dflash.c`), `snapshot.c` |
+| `src/models/qwen4/` | The Qwen 4 graph: forwards (`qwen4.c`), weights and buffers (`load.c`), attention and its pages (`kv.c`), recurrent layers (`gdn.c`), PLE (`ple.c`), images and their tower (`vision.c`), mixes and experts (`blocks.c`), the draft (`dflash.c`), `snapshot.c` |
 | `src/kernels/` | Every Metal kernel, by subject; Splash's but for the files named as lisa's here (see NOTICE): |
 | `src/kernels/abi/`, `common/` | The parameters shared with the host, the tiles' code; lisa's `prelude.h`, before each of its own files |
 | `src/kernels/linear/` | Projections, and lisa's `weights.metal` (the weights re-tiled for them) |
@@ -27,11 +48,13 @@ Text only (the vision projector is not run yet). Greedy or sampled decoding, bot
 | `src/kernels/recurrent/` | The gated delta rule, prompt and decode, and its cached states' codec |
 | `src/kernels/experts/` | Routing, grouping and the expert passes |
 | `src/kernels/model/` | Hyper-connections, the n-gram embedding; lisa's `qwen4.metal` (embedding, PLE, norms, copies) and `sampling.metal` |
+| `src/kernels/vision/` | The vision tower: patches, positions, its dense projections and attention |
 | `src/kernels/draft/` | lisa's DFlash2 draft: its layers (`dflash.metal`), its verify tree (`tree.metal`) |
 | `src/metal/` | The Metal backend (`metal.m`, the only Objective-C) |
 | `src/core/` | `gpu.h` backend interface, `ops` dispatch helpers (scratch, row tables, projections), `checks` the `LISA_*` switches, `util.h` |
 | `src/gguf/` | GGUF parsing and mapping (one or two shards, Hugging Face cache ids); a safetensors draft |
 | `src/tokenizer/` | Byte-level BPE with the Qwen pre-tokenizer |
+| `src/image/` | A picture file as the resized RGB rows the tower reads |
 | `src/chat.c` | The turn format as text (`lisa_visible`, `lisa_calls`, `lisa_reply`); it reads only `lisa_info()` |
 | `tests/stub.c` | A scripted stand-in for the engine, linked with `src/chat.c` by the lisa-code and lisa-serve tests |
 | `tools/decode_check.c` | Each session decoded alone against it decoded with others, from prompts run apart, joined or restored from captures (near ties allowed); aggregate decode speed per group size |
@@ -254,7 +277,8 @@ time, by 0.25 to 0.38 on average and by more than 1 nat at 4 to 10 positions (1.
 
 - Sustained decoding throttles: a lone session's 215 tok/s falls to 160 to 180 tok/s after five minutes of
   continuous decoding on an M5 Max, and stays there.
-- No images yet: the model ships a vision projector (`mmproj`), which lisa-core does not run.
+- Images are still ones: no video and no PDF. An image is encoded in one piece, so the other sessions wait for a large
+  one (1.6 s at 2048 x 2048).
 - A step of more than 8 sessions without drafts keeps the logits of its last 8 only: the others decode greedily, and
   may end a turn that `lisa_min_len` holds open.
 - Decode reads about 5 GB of weights a cycle and is bound by memory bandwidth: a cycle of 8 rows takes about 15 ms,

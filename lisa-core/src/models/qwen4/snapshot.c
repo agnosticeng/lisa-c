@@ -46,7 +46,7 @@ static uint64_t part(int s, int i, int n, size_t *bytes) {
     *bytes = len[i];
     return at_session(at[i], s);
 }
-static void whole(int s) { gdn[s].tree = 0; gdn[s].pend = 0; } // session s's state is about to be written: nothing pends
+static void whole(int s) { gdn[s].tree = 0; gdn[s].pend = 0; images_clear(s); } // session s's state is about to be written: nothing pends
 // cap: a capture slot + 1 (written only): the state the last prompt forward captured in it in place of the session's
 static int snapshot(int s, int n, FILE *f, int write, int cap, int ref) {
     if (!write) whole(s); else if (!cap) gdn_fold_now(s);
@@ -62,6 +62,7 @@ static int snapshot(int s, int n, FILE *f, int write, int cap, int ref) {
         for (int r = 0; i == HISTORY && r < natt; r++)
             if (part_io(host(cap ? G.capp + ((uint64_t)(cap - 1) * natt + r) * KPEND : kv_pend(s, r, 0)), KPEND, f, write)) return -1;
     }
+    if (!write) images_scan(s, n);
     return kv_pages_io(s, n, f, write, ref) || state_io(cell + conv, f, write, ref) ? -1 : 0;
 }
 int q4_stash(int s, int cap, int n, FILE *f) { return snapshot(s, n, f, 1, cap, 1); }
@@ -75,9 +76,10 @@ void q4_copy(int d, int s, int n) {
     memcpy(gdn[d].par, gdn[s].par, 2);
     memcpy(host(at_session(G.kpd, d)), host(at_session(G.kpd, s)), (size_t)2 * natt * KPEND);
     kv_copy(d, s, n);
+    images_scan(d, n);
 }
 void q4_clear(int s) {
-    gdn[s] = (struct Gdn){0};
+    gdn[s] = (struct Gdn){0}; images_clear(s);
     kv_drop(s);
     memset(host(at_session(G.gst, s)), 0, G.kpt - G.gst);
 }
