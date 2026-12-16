@@ -38,7 +38,8 @@ typedef struct {
     int in_call;                // streaming: inside a tool call (held back until the end)
     char id[40], **stop;
     int nstop;
-    double t0;
+    double t0;    // when it arrived, on the monotonic clock: for durations
+    long created; // the same in Unix time, as replies give it
 } Slot;
 
 typedef struct { int fd; Buf in; double t; } Client;

@@ -16,6 +16,7 @@ fail() { echo "FAIL: $1"; cat "$dir/build/serve.log"; exit 1; }
 api() { curl -s "localhost:$port/v1/chat/completions" -H 'content-type: application/json' -d "$1"; }
 r=$(api '{"messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"hi"}]}')
 printf "%s\n" "$r" | python3 -c 'import json,sys; m=json.load(sys.stdin)["choices"][0]["message"]; assert m["content"]=="Hello! How can I help?", m; assert m["reasoning_content"]=="Say hello.", m' || fail "plain: $r"
+printf "%s\n" "$r" | python3 -c 'import json,sys,time; t=json.load(sys.stdin)["created"]; assert abs(time.time()-t)<60, t' || fail "created is not the time: $r"
 tools='"tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"}}}}}]'
 r=$(api '{"messages":[{"role":"user","content":"Weather in Paris? '"$(printf 'x%.0s' $(seq 1 300))"'"}],'"$tools"'}')
 printf "%s\n" "$r" | python3 -c '
@@ -26,8 +27,9 @@ assert m["content"]=="Let me check.", m' || fail "tools: $r"
 call_id=$(printf "%s\n" "$r" | python3 -c 'import json,sys; print(json.load(sys.stdin)["choices"][0]["message"]["tool_calls"][0]["id"])')
 r=$(curl -sN "localhost:$port/v1/chat/completions" -d '{"stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"s"}]}')
 printf "%s\n" "$r" | python3 -c '
-import json,sys
+import json,sys,time
 ev=[json.loads(l[6:]) for l in sys.stdin.read().split("\n") if l.startswith("data: {")]
+assert len({e["created"] for e in ev})==1 and abs(time.time()-ev[0]["created"])<60, ev[0]
 content="".join(e["choices"][0]["delta"].get("content","") for e in ev if e["choices"])
 reason="".join(e["choices"][0]["delta"].get("reasoning_content","") for e in ev if e["choices"])
 assert content=="Streaming é works.", content

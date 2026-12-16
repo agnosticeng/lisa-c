@@ -133,8 +133,8 @@ static void completion(int fd, const char *body) {
         for (int i = 0; word && i < len; i++) word = isalnum((unsigned char)pc[i]) || (i == 0 && pc[i] == ' ');
         if (word && isalnum((unsigned char)pc[len - 1])) { memcpy(x->heal, pc, len); x->nheal = len; np--; x->exact = 1; }
     }
-    x->fd = fd; x->t0 = now(); x->np = np; x->ptok = tok;
-    snprintf(x->id, sizeof x->id, "chatcmpl-%lx%04x", (long)time(NULL), rand() & 0xffff);
+    x->fd = fd; x->t0 = now(); x->created = (long)time(NULL); x->np = np; x->ptok = tok;
+    snprintf(x->id, sizeof x->id, "chatcmpl-%lx%04x", x->created, rand() & 0xffff);
     x->stream = jnum(req, "stream", 0) != 0;
     x->usage = jnum(jget(req, "stream_options"), "include_usage", 0) != 0;
     x->max = (int)jnum(req, "max_completion_tokens", jnum(req, "max_tokens", 1 << 30));

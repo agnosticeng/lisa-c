@@ -110,7 +110,7 @@ void usage(Buf *b, const Slot *x) {
             "\"prompt_tokens_details\":{\"cached_tokens\":%d}}", x->np, x->gen, x->np + x->gen, x->cached);
 }
 void chunk_head(Buf *b, const Slot *x) {
-    bprintf(b, "data: {\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%ld,\"model\":", x->id, (long)x->t0);
+    bprintf(b, "data: {\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%ld,\"model\":", x->id, x->created);
     jq(b, model_id);
 }
 
@@ -209,7 +209,7 @@ void finish(Slot *x, const char *why) {
         send_all(x->fd, o.p, o.n);
         close(x->fd);
     } else {
-        bprintf(&o, "{\"id\":\"%s\",\"object\":\"chat.completion\",\"created\":%ld,\"model\":", x->id, (long)x->t0);
+        bprintf(&o, "{\"id\":\"%s\",\"object\":\"chat.completion\",\"created\":%ld,\"model\":", x->id, x->created);
         jq(&o, model_id);
         bputs(&o, ",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":");
         if (c.n || !nc) jq(&o, bstr(&c)); else bputs(&o, "null");
