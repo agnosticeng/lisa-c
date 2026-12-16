@@ -45,7 +45,7 @@ static void poison(Gpu from, Gpu to) { (void)from; (void)to; }
 
 static char error[256];
 static int loaded, working, broken; // working: the GPU may hold work; broken: a failure left a command half encoded; nothing can follow it
-static struct { float *latent, *velocity, *pixels; } b; // an image's, here so that a failure's jump finds them
+static struct { float *latent, *velocity, *pixels, *reference; int *tok; Picture picture[LISA_DRAW_IMAGES_MAX]; } b; // an image's, here so that a failure's jump finds them
 static int fail(const char *f, ...) { va_list v; va_start(v, f); vsnprintf(error, sizeof error, f, v); va_end(v); return -1; }
 const char *lisa_draw_error(void) { return error; }
 
@@ -64,29 +64,59 @@ int lisa_draw_load(const char *model) {
 }
 
 static void back(int f) { gpu_file_back(f, weights_map[f], weights_size[f]); }
-static int draw(const lisa_draw_request *r, int width, int height, uint8_t *rgba) {
-    static int tok[IM_ROWS + 64]; int skip;
-    const int n = tokens_prompt(r->prompt, tok, IM_ROWS + 64, &skip), rows = n - skip, h = height / 16, w = width / 16;
+static int draw(const lisa_draw_request *r, const lisa_draw_image *images, int count, int width, int height, uint8_t *rgba) {
+    static Part part[2 * LISA_DRAW_IMAGES_MAX + 1]; int skip, parts = 0;
+    size_t reference = 0; // the pictures' latent values
+    for (int i = 0; i < count; i++) {
+        const char *why = source_open(images[i].bytes, images[i].size, 1024, &b.picture[i]);
+        if (why) return fail("image %d: %s", i + 1, why);
+        dump_host(key("picture%d", i), b.picture[i].rgba, (size_t)b.picture[i].h * b.picture[i].w * 4);
+        reference += (size_t)picture_rows(&b.picture[i]) * 4 * IM_Z;
+    }
+    if (count && !(b.reference = malloc(reference * 4))) return fail("out of memory");
+    const int n = tokens_prompt(r->prompt, b.picture, count, &b.tok, &skip), rows = n - skip, h = height / 16, w = width / 16;
     const size_t values = (size_t)h * w * IM_Z, colours = (size_t)height * width * 4;
+    // the transformer's context: the text between the pictures, and their latents
+    const int slot = count ? picture_token() : -1;
+    for (int at = skip, seen = 0, from = skip; at <= n;) {
+        if (at < n && (b.tok[at] != slot || seen == count)) { at++; continue; }
+        part[parts++] = (Part){.rows = at - from, .at = from - skip};
+        if (at == n) break;
+        const Picture *p = &b.picture[seen++]; const Part *was = parts > 1 ? &part[parts - 2] : NULL;
+        part[parts++] = (Part){picture_rows(p) * 4, 0, p->h / 16, was ? was->latent + (size_t)was->rows * IM_Z : b.reference};
+        from = at += picture_rows(p);
+    }
     // the scratch: what outlives a stage, then the largest stage's
     Gpu text = 0, stage = 0, kept = 0; size_t most = 0;
     for (int pass = 0; pass < 2; pass++) {
         if (pass && !(kept = gpu_scratch(most))) return fail("no GPU memory for an image of %d x %d: it takes %.1f GB", width, height, most / 1e9);
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             alloc_base(kept);
             zeros = alloc(4 * IM_MLP * 2); text = alloc((size_t)rows * IM_D * 4); stage = alloc(0);
-            if (i == 0) encoder_alloc(n); else if (i == 1) transformer_alloc(rows, h, w, STEPS); else decoder_alloc(h, w);
+            if (i == 0) encoder_alloc(n, b.picture, count);
+            else if (i == 1) transformer_alloc(part, parts, h, w, STEPS);
+            else if (i == 2) decoder_alloc(h, w);
+            else if (count) picture_encoder_alloc(b.picture, count);
             if (alloc_used() > most) most = alloc_used();
         }
     }
     b.latent = malloc(values * 4); b.velocity = malloc(values * 4); b.pixels = malloc(colours * 4);
     if (!b.latent || !b.velocity || !b.pixels) return fail("out of memory");
-    dump_host("tokens", tok, (size_t)n * 4);
+    dump_host("tokens", b.tok, (size_t)n * 4);
 
     working = 1;
+    float *to = b.reference;
+    for (int i = 0; i < count; i++) {
+        const size_t many = (size_t)picture_rows(&b.picture[i]) * 4 * IM_Z;
+        poison(stage, kept + most);
+        picture_encode(&b.picture[i], to);
+        for (size_t k = 0; k < many; k++) to[k] = (to[k] - mean[k % IM_Z]) / deviation[k % IM_Z];
+        to += many;
+    }
+    if (count) { dump_host("reference", b.reference, reference * 4); load("reference", b.reference, reference * 4); }
     back(FILE_TEXT);
     poison(stage, kept + most);
-    encoder_run(tok, n, skip, text);
+    encoder_run(b.tok, n, skip, b.picture, count, text);
     gpu_file_drop(FILE_TEXT);
     dump("text", text, (size_t)rows * IM_D * 4);
     load("text", host(text), (size_t)rows * IM_D * 4);
@@ -98,7 +128,7 @@ static int draw(const lisa_draw_request *r, int width, int height, uint8_t *rgba
     back(FILE_DIT); back(FILE_DIT2);
     poison(stage, kept + most);
     transformer_open(sigmas, STEPS);
-    transformer_prompt(text, rows);
+    transformer_context(text);
     for (int i = 0; i < STEPS; i++) {
         char name[24];
         transformer_step(i, b.latent, b.velocity);
@@ -122,7 +152,7 @@ static int draw(const lisa_draw_request *r, int width, int height, uint8_t *rgba
     if (checks.prof) gpu_report(1);
     return 0;
 }
-int lisa_draw(const lisa_draw_request *r, uint8_t *rgba) {
+static int draw_or_fail(const lisa_draw_request *r, const lisa_draw_image *images, int count, uint8_t *rgba) {
     const int width = r->width ? r->width : 1024, height = r->height ? r->height : 1024; jmp_buf jb;
     if (!loaded) return fail("no model is loaded");
     if (broken) return fail("an earlier failure left the GPU unusable: start the program again");
@@ -131,16 +161,31 @@ int lisa_draw(const lisa_draw_request *r, uint8_t *rgba) {
         width % LISA_DRAW_MULTIPLE || height % LISA_DRAW_MULTIPLE || (int64_t)width * height > LISA_DRAW_AREA_MAX) return fail("%d x %d is not a size it can draw", width, height);
     int code; void *const pool = objc_autoreleasePoolPush();
     if (setjmp(jb)) { code = fail("%s", fatal_msg); broken = working; }
-    else { fatal_jmp = &jb; code = draw(r, width, height, rgba); }
+    else { fatal_jmp = &jb; code = draw(r, images, count, width, height, rgba); }
     fatal_jmp = NULL; working = 0;
-    free(b.latent); free(b.velocity); free(b.pixels);
-    b.latent = b.velocity = b.pixels = NULL;
+    free(b.latent); free(b.velocity); free(b.pixels); free(b.reference); free(b.tok);
+    for (int i = 0; i < LISA_DRAW_IMAGES_MAX; i++) free(b.picture[i].rgba);
+    memset(&b, 0, sizeof b);
     if (!broken) {
         for (int f = 0; f < FILES; f++) if (f != FILE_VAE) gpu_file_drop(f);
         gpu_scratch(0);
     }
     objc_autoreleasePoolPop(pool);
     return code;
+}
+int lisa_draw(const lisa_draw_request *r, uint8_t *rgba) { return draw_or_fail(r, NULL, 0, rgba); }
+int lisa_draw_edit(const lisa_draw_edit_request *r, uint8_t *rgba) {
+    if (r->count < 1 || r->count > LISA_DRAW_IMAGES_MAX) return fail("an edit starts from 1 to %d images, not %d", LISA_DRAW_IMAGES_MAX, r->count);
+    for (int i = 0; i < r->count; i++) if (!r->images || !r->images[i].bytes || !r->images[i].size) return fail("image %d: it is empty", i + 1);
+    return draw_or_fail(&r->draw, r->images, r->count, rgba);
+}
+int lisa_draw_fit(const lisa_draw_image *image, int side, int *width, int *height) {
+    int w, h;
+    if (side < LISA_DRAW_SIDE_MIN || side > 2048) return fail("a side of %d: it goes from %d to 2048", side, LISA_DRAW_SIDE_MIN);
+    const char *why = image && image->bytes && image->size ? source_sides(image->bytes, image->size, &w, &h) : "it is empty";
+    if (why) return fail("the image: %s", why);
+    source_fit(w, h, side, width, height);
+    return 0;
 }
 int lisa_draw_png(const char *path, const uint8_t *rgba, int width, int height) {
     return png_write(path, rgba, height, width) ? 0 : fail("cannot write %s", path);

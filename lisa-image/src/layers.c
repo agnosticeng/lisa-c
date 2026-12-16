@@ -3,11 +3,12 @@
 
 Gpu zeros;
 // Splash's dense projection, by the tile its thresholds pick (lisa-text's vision.c)
-void dense(Gpu w, int out, int in, Gpu x, Gpu y, int rows, const char *then) {
+void affine(Gpu w, Gpu bias, int out, int in, Gpu x, Gpu y, int rows, const char *then) {
     const int halves = 2 * ((rows + 63) / 64) * (out / 64), wide = in >= 4096 && out % 128 == 0 && halves >= 12 * gpu_cores(), eight = rows <= 64 || halves < 8 * gpu_cores();
     const uint32_t p[4] = {(uint32_t)rows, (uint32_t)out, (uint32_t)in, 0};
-    SP(key("dense_linear_%s%s", wide ? "m64n128s4" : eight ? "m64n64s8" : "m64n64s4", then), GRID((rows + 63) / 64, out / (wide ? 128 : 64), 1, !wide && eight ? 256 : 128), p, x, w, zeros, y);
+    SP(key("dense_linear_%s%s", wide ? "m64n128s4" : eight ? "m64n64s8" : "m64n64s4", then), GRID((rows + 63) / 64, out / (wide ? 128 : 64), 1, !wide && eight ? 256 : 128), p, x, w, bias, y);
 }
+void dense(Gpu w, int out, int in, Gpu x, Gpu y, int rows, const char *then) { affine(w, zeros, out, in, x, y, rows, then); }
 void norm(int kind, Gpu w, Gpu x, Gpu y, int rows, int width) {
     const struct { uint32_t width; float epsilon; } p = {(uint32_t)width, 1e-6f};
     SP(key("im_norm %d", kind), GRID(rows, 1, 1, 256), p, x, w, y);
@@ -37,6 +38,7 @@ void swiglu(Gpu gate, Gpu up, int rows) {
 void clear_rows(Gpu at, int n, int stride, int from, int to) {
     for (int h = 0; h < n; h++) memset((char *)host(at) + ((size_t)h * stride + from) * IM_HD * 2, 0, (size_t)(to - from) * IM_HD * 2);
 }
+void to_f32(int add, Gpu x, Gpu y, int rows) { const uint32_t none = 0; SP(key("im_to_f32 %d", add), GRID(rows * (IM_D / 1024), 1, 1, 256), none, x, y); }
 void dump_host(const char *name, const void *v, size_t bytes) {
 #ifdef LISA_CHECKS
     const char *dir = getenv("LISA_IMAGE_DUMP"); char path[1100];

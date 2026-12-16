@@ -8,19 +8,21 @@ using namespace mpp::tensor_ops;
 
 constant uint MODE [[function_constant(0)]]; // im_conv: 1 adds to the output
 constant uint TAPS [[function_constant(1)]]; // im_conv: 9 (3 x 3) or 1
+constant uint STEP [[function_constant(2)]]; // im_conv: input pixels from an output pixel to the next, 1 or 2
 
 // A convolution as one matmul a tap: 64 pixels of a row by the tap's weights [out][in], the input moved by the tap.
-// Weights [tap][out, in whole 48s][in]. Grid {ceil(width / 64), height, ceil(out / 48)} of 128 threads.
+// Weights [tap][out, in whole 48s][in]. The width and height are the output's; by steps of 2 its pixels are centred on the
+// input's odd ones. Grid {ceil(width / 64), height, ceil(out / 48)} of 128 threads.
 struct ConvParams { uint width, height, in, out; };
 kernel void im_conv(device bfloat *x [[buffer(0)]], device bfloat *weights [[buffer(1)]], device const bfloat *bias [[buffer(2)]],
                     device float *out [[buffer(3)]], constant ConvParams &p [[buffer(4)]], uint3 group [[threadgroup_position_in_grid]]) {
     constexpr ushort M = 64, N = 48, K = 48;
     const uint x0 = group.x * M, n0 = group.z * N, whole = (p.out + N - 1) / N * N;
-    const long line = long(p.width + 2) * p.in;
-    device bfloat *center = x + (group.y + 1) * line + long(x0 + 1) * p.in;
+    const long line = long(p.width * STEP + 2) * p.in;
+    device bfloat *center = x + long(group.y + 1) * STEP * line + long(x0 + 1) * STEP * p.in;
     constexpr auto descriptor = matmul2d_descriptor(M, N, K, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
     matmul2d<descriptor, execution_simdgroups<4>> operation;
-    auto a_ = tensor(center, dextents<int, 2>{int(p.in), M}, array<int, 2>{1, int(p.in)});
+    auto a_ = tensor(center, dextents<int, 2>{int(p.in), M}, array<int, 2>{1, int(p.in * STEP)});
     auto b_ = tensor(weights, dextents<int, 2>{int(p.in), N}, array<int, 2>{1, int(p.in)});
     auto a0 = a_.template slice<K, M>(0, 0);
     auto b0 = b_.template slice<K, N>(0, 0);
@@ -28,7 +30,7 @@ kernel void im_conv(device bfloat *x [[buffer(0)]], device bfloat *weights [[buf
     for (ushort i = 0; i < sum.get_capacity(); ++i) sum[i] = 0.0f;
     for (uint tap = 0; tap < TAPS; tap++) {
         const long dy = TAPS == 9 ? long(tap / 3) - 1 : 0, dx = TAPS == 9 ? long(tap % 3) - 1 : 0;
-        auto a = tensor(center + dy * line + dx * long(p.in), dextents<int, 2>{int(p.in), M}, array<int, 2>{1, int(p.in)});
+        auto a = tensor(center + dy * line + dx * long(p.in), dextents<int, 2>{int(p.in), M}, array<int, 2>{1, int(p.in * STEP)});
         auto b = tensor(weights + (ulong(tap) * whole + n0) * p.in, dextents<int, 2>{int(p.in), N}, array<int, 2>{1, int(p.in)});
         for (uint k = 0; k < p.in; k += K) {
             auto as = a.template slice<K, M>(k, 0);
@@ -77,6 +79,26 @@ kernel void im_shortcut(device const float *x [[buffer(0)]], device float *out [
     device float *to = out + (ulong(at.y) * p.width + at.x) * p.out;
     const uint factor = p.frames * 4, repeats = p.out * factor / p.in, part = (p.frames - 1) * 4 + at.y % 2 * 2 + at.x % 2;
     for (uint c = t; c < p.out; c += 32) to[c] = in[(c * factor + part) / repeats];
+}
+
+// The downsampling shortcut (AvgDown3D, at the first frame): an output pixel is the mean of SIDE x SIDE input pixels (MODE:
+// SIDE). frames: 2 where the block also downsamples time, whose missing first frame is zeros: an output channel of two.
+// im_add: out += in, of one shape. The width and height are the output's. Grid {width, height} of 32 threads.
+kernel void im_average(device const float *x [[buffer(0)]], device float *out [[buffer(1)]], constant ShortcutParams &p [[buffer(2)]],
+                       uint2 at [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) {
+    const ulong line = ulong(p.width) * MODE * p.in;
+    device const float *in = x + ulong(at.y) * MODE * line + ulong(at.x) * MODE * p.in;
+    device float *to = out + (ulong(at.y) * p.width + at.x) * p.out;
+    for (uint c = t; c < p.out; c += 32) {
+        float s = 0;
+        if (c % p.frames == p.frames - 1) for (uint i = 0; i < MODE * MODE; i++) s += in[i / MODE * line + i % MODE * p.in + c / p.frames];
+        to[c] = s / (MODE * MODE);
+    }
+}
+kernel void im_add(device const float *x [[buffer(0)]], device float *out [[buffer(1)]], constant PixelParams &p [[buffer(2)]],
+                   uint2 at [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) {
+    const ulong pixel = (ulong(at.y) * p.width + at.x) * p.channels;
+    for (uint c = t; c < p.channels; c += 32) out[pixel + c] += x[pixel + c];
 }
 
 // Zeros in the border of a bf16 map. Grid {max(width, height) + 2, 4 sides} of 32 threads.

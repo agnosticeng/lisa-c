@@ -22,7 +22,7 @@ static const char *usage =
     "  code    a coding agent in the terminal (the default command)        lisa code --help\n"
     "  serve   an OpenAI-compatible HTTP server (/v1/chat/completions)     lisa serve --help\n"
     "  run     generate from prompts with the engine directly              lisa run -p 'Hello' -n 64\n"
-    "  image   an image from a prompt, with Qwen-Image-2.1-Turbo           lisa image -p 'A red fox'\n"
+    "  image   an image from a prompt, or a picture edited by one          lisa image -p 'A red fox'\n"
     "  models  the supported models in the Hugging Face cache, for -m\n"
     "\n"
     "The first three load Qwen 4 35B-A3B (unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M) unless -m names another model.\n"

@@ -69,25 +69,42 @@ void tokens_open(void) {
     tok_set(n, s, l, type, nm, m, ml); // the tables stay
 }
 
-int tokens_prompt(const char *prompt, int *tok, int cap, int *system) {
-    static const char head[] = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n", user[] = "<|im_start|>", tail[] = "<|im_end|>\n<|im_start|>assistant\n";
+int picture_token(void) {
+    static const char slot[] = "<|image_pad|>"; int t[sizeof slot];
+    if (tokenize(slot, sizeof slot - 1, 1, t) != 1) fatal("the tokenizer has no %s", slot);
+    return t[0];
+}
+int tokens_prompt(const char *prompt, const Picture *pictures, int count, int **tok, int *system) {
+    static const char head[] = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n", user[] = "<|im_start|>", tail[] = "<|im_end|>\n<|im_start|>assistant\n",
+        open[] = "<|vision_start|>", close[] = "<|vision_end|>";
     CFStringRef given = CFStringCreateWithCString(NULL, *prompt ? prompt : " ", kCFStringEncodingUTF8); // an empty prompt is a blank
     if (!given) fatal("the prompt is not UTF-8");
     CFMutableStringRef nfc = CFStringCreateMutableCopy(NULL, 0, given);
     CFStringNormalize(nfc, kCFStringNormalizationFormC);
     const size_t most = (size_t)CFStringGetMaximumSizeForEncoding(CFStringGetLength(nfc), kCFStringEncodingUTF8) + 16;
     char *text = malloc(most);
-    strcpy(text, "user\n");
-    if (!CFStringGetCString(nfc, text + 5, (CFIndex)most - 5, kCFStringEncodingUTF8)) fatal("the prompt is not UTF-8");
+    strcpy(text, count ? "" : "user\n");
+    const int from = (int)strlen(text);
+    if (!CFStringGetCString(nfc, text + from, (CFIndex)most - from, kCFStringEncodingUTF8)) fatal("the prompt is not UTF-8");
     CFRelease(given); CFRelease(nfc);
-    const int len = (int)strlen(text);
-    int *t = malloc(sizeof *t * (size_t)(len + 256));
+    const int len = (int)strlen(text); int slots = 0;
+    for (int i = 0; i < count; i++) slots += picture_rows(&pictures[i]);
+    int *t = malloc(sizeof *t * (size_t)(len + 256 + count * 64 + slots));
+    if (!t) fatal("out of memory");
     int n = *system = tokenize(head, sizeof head - 1, 1, t);
     n += tokenize(user, sizeof user - 1, 1, t + n);
+    for (int i = 0; i < count; i++) { // the pictures come before the prompt, each with its name
+        char name[32]; const int slot = picture_token();
+        snprintf(name, sizeof name, "%s<image%d>", i ? " " : "user\n", i + 1);
+        n += tokenize(name, (int)strlen(name), 0, t + n);
+        n += tokenize(open, sizeof open - 1, 1, t + n);
+        for (int r = picture_rows(&pictures[i]); r--;) t[n++] = slot;
+        n += tokenize(close, sizeof close - 1, 1, t + n);
+    }
     n += tokenize(text, len, 0, t + n); // control tokens written in a prompt are ordinary text
     n += tokenize(tail, sizeof tail - 1, 1, t + n);
-    if (n > cap) fatal("the prompt is %d tokens long; the most is %d", n, cap);
-    memcpy(tok, t, sizeof *t * (size_t)n);
-    free(text); free(t);
+    free(text);
+    if (n - slots > IM_ROWS + 64) { free(t); fatal("the prompt is %d tokens long; the most is %d", n - slots, IM_ROWS + 64); }
+    *tok = t;
     return n;
 }

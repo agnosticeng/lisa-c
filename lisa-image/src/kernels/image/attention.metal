@@ -38,8 +38,8 @@ kernel void im_copy_rows(device const bfloat4 *from [[buffer(0)]], device bfloat
     to[(ulong(at.y) * p.to_stride + at.x * 128) / 4 + lane] = from[(ulong(at.y) * p.from_stride + at.x * 128) / 4 + lane];
 }
 
-// Grid {ceil(rows / 32), heads, value columns / 128} of 128 threads. A query row r reads the keys before `keys`, or, when causal, up to its own (key r). The buffers hold
-// whole tiles of 32 query rows and 128 keys. Every group reads all its head's keys and values, so past what the GPU's
+// Grid {ceil(rows / 32), heads, value columns / 128} of 128 threads. A query row r reads the keys before `keys`, or, when causal, only the first
+// causal + r of them. The buffers hold whole tiles of 32 query rows and 128 keys. Every group reads all its head's keys and values, so past what the GPU's
 // cache holds the keys go in blocks, a dispatch each: keys `from` to `to`, the rows' sums so far kept in `state` between
 // them ([head][row][128], then each row's maximum and sum), `state_head` rows a head.
 struct AttentionParams {
@@ -59,7 +59,7 @@ kernel void im_attention(device bfloat *queries [[buffer(0)]], device bfloat *ke
     const ushort row = thread_index / Lanes, part = thread_index % Lanes;
     float running_max = Masked, running_sum = 0;
     const uint start = group.x * M, last = min(start + M, p.rows) - 1, shared = group.y / p.share;
-    const uint all = p.causal ? last + 1 : p.keys, tiles = (min(all, p.to) + N - 1) / N;
+    const uint all = p.causal ? last + p.causal : p.keys, tiles = (min(all, p.to) + N - 1) / N;
     const ulong kept = ulong(group.y) * p.state_head + start;
     device float *sums = state + kept * D;
     device float2 *stats = reinterpret_cast<device float2 *>(state + ulong(p.heads) * p.state_head * D) + kept;
@@ -89,7 +89,7 @@ kernel void im_attention(device bfloat *queries [[buffer(0)]], device bfloat *ke
     if (p.from) { running_max = stats[row].x; running_sum = stats[row].y; }
     threadgroup const float4 *row_scores = reinterpret_cast<threadgroup const float4 *>(score_storage + row * N);
     threadgroup bfloat4 *row_probabilities = reinterpret_cast<threadgroup bfloat4 *>(probabilities + row * N);
-    const int reach = p.causal ? int(min(start + row, last)) + 1 : int(p.keys);
+    const int reach = p.causal ? int(min(start + row, last) + p.causal) : int(p.keys);
     for (uint tile = p.from / N; tile < tiles; ++tile) {
         auto kt = tensor(k + ulong(tile) * N * p.k_row, dextents<int, 2>{int(p.key_size), N}, array<int, 2>{1, int(p.k_row)});
         auto q_first = qt.template slice<D, M>(0, 0);

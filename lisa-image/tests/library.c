@@ -1,6 +1,6 @@
 // The dynamic library as an app uses it, through dlopen and include/lisa-image.h alone. `library DYLIB`: what it answers
 // without a model. `library DYLIB MODEL [DIR]`: images of several sizes in one process, one stopped, refusals, the same
-// image again at the end, which must come out the same; the images as PNG files in DIR.
+// image again at the end, which must come out the same; then edits of the first; the images as PNG files in DIR.
 #include "../include/lisa-image.h"
 #include <dlfcn.h>
 #include <mach/mach.h>
@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 static int (*load)(const char *), (*draw)(const lisa_draw_request *, uint8_t *), (*png)(const char *, const uint8_t *, int, int);
+static int (*edit)(const lisa_draw_edit_request *, uint8_t *), (*fit)(const lisa_draw_image *, int, int *, int *);
 static const char *(*error)(void);
 #define CHECK(what, ...) do { if (!(what)) { printf("FAIL: " __VA_ARGS__); printf(" (%s)\n", error ? error() : ""); exit(1); } } while (0)
 static double seconds(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
@@ -29,11 +30,19 @@ int main(int argc, char **argv) {
     void *l = argc > 1 ? dlopen(argv[1], RTLD_NOW | RTLD_LOCAL) : NULL;
     CHECK(l, "dlopen: %s", argc > 1 ? dlerror() : "no library given");
     *(void **)&load = dlsym(l, "lisa_draw_load"); *(void **)&draw = dlsym(l, "lisa_draw"); *(void **)&png = dlsym(l, "lisa_draw_png"); *(void **)&error = dlsym(l, "lisa_draw_error");
-    CHECK(load && draw && png && error, "a function is missing");
+    *(void **)&edit = dlsym(l, "lisa_draw_edit"); *(void **)&fit = dlsym(l, "lisa_draw_fit");
+    CHECK(load && draw && png && error && edit && fit, "a function is missing");
     CHECK(!dlsym(l, "gpu_init") && !dlsym(l, "fatal"), "the library exports its insides");
     uint8_t dot[4];
     lisa_draw_request r = {.prompt = "A blue teapot on a wooden table, soft window light"};
     CHECK(draw(&r, dot) == -1 && strstr(error(), "no model"), "drawing without a model");
+    static const lisa_draw_image text = {"not an image", 12}, none = {NULL, 0};
+    int w, h;
+    CHECK(fit(&text, 1024, &w, &h) == -1 && fit(&none, 1024, &w, &h) == -1 && fit(&text, 100, &w, &h) == -1, "the size of no image");
+    lisa_draw_edit_request e = {.draw = {.prompt = "Make the teapot red"}, .images = &text, .count = 1};
+    CHECK(edit(&e, dot) == -1 && strstr(error(), "no model"), "editing without a model");
+    e.count = 0; CHECK(edit(&e, dot) == -1 && strstr(error(), "1 to 4"), "an edit of nothing");
+    e.count = 5; CHECK(edit(&e, dot) == -1 && strstr(error(), "1 to 4"), "an edit of five images");
     for (int i = 0; i < 2; i++) CHECK(load("no/such-model") == -1 && strstr(error(), "not in the Hugging Face cache"), "a missing model");
     if (argc < 3) { printf("PASS library\n"); return 0; }
 
@@ -62,6 +71,27 @@ int main(int argc, char **argv) {
             const char *was = r.prompt; r.prompt = lengthy; CHECK(draw(&r, q) == -1 && strstr(error(), "tokens long"), "a prompt too long"); r.prompt = was;
             free(lengthy); free(q);
         }
+    }
+    if (argc > 3) { // its first image, twice: the same edit; a refused one between them
+        char path[1024]; snprintf(path, sizeof path, "%s/library0.png", argv[3]);
+        FILE *f = fopen(path, "rb"); CHECK(f, "%s", path);
+        fseek(f, 0, SEEK_END); const size_t size = (size_t)ftell(f); rewind(f);
+        void *bytes = malloc(size); CHECK(fread(bytes, 1, size, f) == size, "%s", path); fclose(f);
+        const lisa_draw_image image = {bytes, size};
+        CHECK(!fit(&image, 512, &w, &h) && w == 512 && h == 512, "the size to keep");
+        uint8_t *q[2] = {malloc(512 * 512 * 4), malloc(512 * 512 * 4)};
+        e.draw.width = w; e.draw.height = h; e.draw.seed = 3; e.count = 1;
+        for (int i = 0; i < 2; i++) {
+            const double t = seconds();
+            e.images = &image; CHECK(!edit(&e, q[i]), "an edit");
+            printf("%4d x %-4d %5.1f s, an edit\n", w, h, seconds() - t);
+            e.images = &text; CHECK(edit(&e, q[i ^ 1]) == -1 && strstr(error(), "image 1"), "an edit of text");
+            if (!i) { int stop = 2; e.images = &image; e.draw.progress = watch; e.draw.ctx = &stop; CHECK(edit(&e, q[1]) == 1, "an edit stopped"); e.draw.progress = NULL; e.draw.ctx = NULL; }
+        }
+        CHECK(!memcmp(q[0], q[1], 512 * 512 * 4), "the same edit gave another image");
+        CHECK(memcmp(q[0], first, 512 * 512 * 4), "the edit changed nothing");
+        snprintf(path, sizeof path, "%s/edit.png", argv[3]); CHECK(!png(path, q[0], w, h), "png");
+        free(q[0]); free(q[1]); free(bytes);
     }
     free(first);
     printf("PASS library, with the model\n");

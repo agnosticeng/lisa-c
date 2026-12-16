@@ -8,7 +8,7 @@ lisa                       # on a terminal: choose the command and a model
 lisa code                  # the coding agent (the default command; see ../lisa-code)
 lisa serve --port 8080     # the OpenAI-compatible server (see ../lisa-serve)
 lisa run -p "Hello" -n 64  # the engine's own generation command (see ../lisa-text)
-lisa image -p "A red fox"  # an image from a prompt (see ../lisa-image)
+lisa image -p "A red fox"  # an image from a prompt (see ../lisa-image; -i FILE edits one)
 lisa models                # the supported models in the Hugging Face cache, as -m takes them
 ```
 

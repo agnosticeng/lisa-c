@@ -2,6 +2,7 @@
 // the GPU of an Apple Silicon Mac. One model per process, one call at a time, from any thread; calls block.
 // Every function that fails says why in lisa_draw_error.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -29,6 +30,30 @@ int lisa_draw_load(const char *model);
 // 2048 x 2048, and 17 GB more for the first second or two, as the text encoder gives way to the transformer. About a second
 // after it returns all but 1 GB is free again.
 int lisa_draw(const lisa_draw_request *request, uint8_t *rgba);
+
+// Editing: an image made from a prompt and one to four pictures, such as "Make it night", or "Put the teapot of <image2> on
+// the table of <image1>": <image1> is the first picture. An edit is `draw` as for lisa_draw, its progress, seed and size
+// (0: 1024) included; the size is the result's alone, and lisa_draw_fit finds one in a picture's proportions.
+enum { LISA_DRAW_IMAGES_MAX = 4 };
+typedef struct {
+    // An image file's content, in any format macOS reads (PNG, JPEG, HEIC, WebP...): its first frame, upright, transparency
+    // kept, up to 64 million pixels, neither side more than 16 times the other. The model reads it resized to about one
+    // megapixel, whatever the result's size. Used during the call only.
+    const void *bytes;
+    size_t size;
+} lisa_draw_image;
+typedef struct {
+    lisa_draw_request draw;
+    const lisa_draw_image *images; // in the order the prompt numbers them
+    int count;                     // 1 to LISA_DRAW_IMAGES_MAX
+} lisa_draw_edit_request;
+// 0, 1 and -1 as lisa_draw, into the same pixels. It takes 20 GB of memory with one picture and 26 GB with four at 1024 x
+// 1024, up to 34 GB at 2048 x 2048, and about 17 GB more for the first seconds (48 GB at most).
+int lisa_draw_edit(const lisa_draw_edit_request *request, uint8_t *rgba);
+
+// The size to ask for to keep a picture's proportions, as closely as multiples of 32 do, at about side x side pixels (1024,
+// 2048...; 256 to 2048). Needs no model. 0 on success.
+int lisa_draw_fit(const lisa_draw_image *image, int side, int *width, int *height);
 
 // Write such pixels as a PNG file, without alpha when every pixel is opaque. 0 on success.
 int lisa_draw_png(const char *path, const uint8_t *rgba, int width, int height);

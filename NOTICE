@@ -53,10 +53,10 @@ lisa's own kernels and host code follow Splash (Apache License 2.0) at the same 
   the data URLs a server takes (lisa-serve/src/render.c; server/images.py). The resize follows Pillow's bicubic filter
   (https://github.com/python-pillow/Pillow, MIT-CMU License), written anew.
 
-lisa-image dispatches the dense projections above. Its im_attention (lisa-image/src/kernels/image/attention.metal) is
+lisa-image dispatches the dense projections and the vision tower above. Its im_attention (lisa-image/src/kernels/image/attention.metal) is
 derived from Splash's dense_attention (Apache License 2.0, revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d). Its model
 graphs follow Hugging Face's diffusers (https://github.com/huggingface/diffusers, Apache License 2.0; the QwenImage21
 pipeline, its transformer and its VAE) and transformers (Apache License 2.0; Qwen3-VL), and its noise PyTorch's CPU
-generator (https://github.com/pytorch/pytorch, BSD-3-Clause); all are written anew.
+generator (https://github.com/pytorch/pytorch, BSD-3-Clause). Its resize follows Pillow's Lanczos filter; all are written anew.
 
 The model weights are not part of this repository; see the checkpoint's own licence.

@@ -24,6 +24,11 @@ refuses 'multiples of 32' -p x --size 512px
 refuses '--seed takes' -p x --seed -1
 refuses 'unknown option' -p x --steps 4
 refuses 'cannot write' -p x -o /nonexistent/x.png
+refuses 'cannot read' -p x -i /nonexistent/a.png
+refuses 'not an image file' -p x -i "$0" -o "$tmp/x.png"
+refuses 'at most 4 pictures' -p x -i a -i a -i a -i a -i a
+refuses 'a side up to 2048' -p x -i "$tmp/a.png" --size 2080
+refuses 'not in the Hugging Face cache' -p x -i "$tmp/a.png" -o "$tmp/x.png" -m no/such-model
 refuses 'not in the Hugging Face cache' -p x -o "$tmp/x.png" -m no/such-model
 [ ! -e "$tmp/x.png" ] || fail "a refused run leaves a file"
 echo "PASS image"

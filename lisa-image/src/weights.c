@@ -51,9 +51,9 @@ static void tensors(int f, const char *path) {
         if (!type || !shape || !at || !(shape = strchr(shape, '[')) || !(at = strchr(at, '['))) fatal("%s: cannot read tensor %s", path, p + 1);
         list = realloc(list, sizeof *list * (size_t)(count + 1));
         Weight *w = &list[count++];
-        *w = (Weight){strdup(p + 1), f, strstr(type, "\"BF16\"") ? 30 : strstr(type, "\"F32\"") ? 0 : -1, {1, 1, 1, 1}, strtoull(at + 1, NULL, 10)};
+        *w = (Weight){strdup(p + 1), f, strstr(type, "\"BF16\"") ? 30 : strstr(type, "\"F32\"") ? 0 : -1, {1, 1, 1, 1, 1}, strtoull(at + 1, NULL, 10)};
         int d = 0;
-        for (char *c = (char *)shape + 1; d < 4 && *c && *c != ']'; d++) { w->shape[d] = strtoll(c, &c, 10); while (*c == ',' || *c == ' ') c++; }
+        for (char *c = (char *)shape + 1; d < 5 && *c && *c != ']'; d++) { w->shape[d] = strtoll(c, &c, 10); while (*c == ',' || *c == ' ') c++; }
     }
     free(h);
 }
@@ -87,6 +87,6 @@ const uint16_t *weight_host(const Weight *w) {
 Gpu weight_of(int64_t values, const char *fmt, ...) {
     NAME;
     const Weight *w = find(name);
-    if (w->type != 30 || w->shape[0] * w->shape[1] * w->shape[2] * w->shape[3] != values) fatal("%s is of another type or shape", name);
+    if (w->type != 30 || w->shape[0] * w->shape[1] * w->shape[2] * w->shape[3] * w->shape[4] != values) fatal("%s is of another type or shape", name);
     return weight_gpu(w);
 }

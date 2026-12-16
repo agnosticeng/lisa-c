@@ -49,5 +49,7 @@ kernel void im_gate_add(device float *hidden [[buffer(0)]], device const bfloat 
     for (uint c = t; c < width; c += 256) hidden[row + c] += precise::tanh(float(gate[c])) * float(x[row + c]);
 }
 
-// Values from bf16 to fp32. Grid {values / 1024} of 256 threads.
-kernel void im_to_f32(device const bfloat4 *x [[buffer(0)]], device float4 *out [[buffer(1)]], uint at [[thread_position_in_grid]]) { out[at] = float4(x[at]); }
+// Values from bf16 to fp32; MODE 1 adds them to the output. Grid {values / 1024} of 256 threads.
+kernel void im_to_f32(device const bfloat4 *x [[buffer(0)]], device float4 *out [[buffer(1)]], uint at [[thread_position_in_grid]]) {
+    out[at] = float4(x[at]) + (MODE ? out[at] : float4(0));
+}
