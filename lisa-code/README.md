@@ -1,7 +1,7 @@
 # lisa-code
 
 A coding agent for the terminal, run by a local model. It reads, searches and edits the files of a
-repository, runs commands, and iterates until the task is done. The model is Qwen 4 (35B-A3B), run
+repository, runs commands, and iterates until the task is done. The model is Qwen 4 (35B-A3B) unless `-m` names another, run
 in-process by the [lisa-text](../lisa-text) engine on Apple Silicon. It is written in C, with no
 library beyond the system's.
 

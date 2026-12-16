@@ -88,9 +88,14 @@ int gguf_open(const char *model) {
     if (!strstr(model, ".gguf")) {
         const char *quant = strchr(model, ':');
         hf_snap(model, path, sizeof path);
-        snprintf(path + strlen(path), sizeof path - strlen(path), "/%s/*.gguf", quant ? quant + 1 : "UD-Q4_K_M");
-        if (glob(path, 0, 0, &g) || !g.gl_pathc) fatal("no GGUF matches %s", path);
-        snprintf(path, sizeof path, "%s", g.gl_pathv[0]); globfree(&g);
+        const size_t l = strlen(path);
+        quant = quant ? quant + 1 : "UD-Q4_K_M";
+        snprintf(path + l, sizeof path - l, "/%s/*.gguf", quant); // a directory a quant, or files beside each other: name-QUANT.gguf
+        if (glob(path, 0, 0, &g) || !g.gl_pathc) snprintf(path + l, sizeof path - l, "/*-%s.gguf", quant), glob(path, 0, 0, &g);
+        if (!g.gl_pathc) fatal("no GGUF matches %s", path);
+        size_t best = 0; // the shortest: Q4_0 is not QAD-Q4_0
+        for (size_t i = 1; i < g.gl_pathc; i++) if (strlen(g.gl_pathv[i]) < strlen(g.gl_pathv[best])) best = i;
+        snprintf(path, sizeof path, "%s", g.gl_pathv[best]); globfree(&g);
     }
     gguf(0, path);
     const char *name = strrchr(path, '/');

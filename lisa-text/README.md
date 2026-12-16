@@ -1,6 +1,6 @@
 # lisa-text
 
-Qwen 4 inference on Apple Silicon in plain C and Metal. No dependencies beyond the system's frameworks: Metal,
+Qwen 4 and LFM3 inference on Apple Silicon in plain C and Metal. No dependencies beyond the system's frameworks: Metal,
 Foundation, and CoreGraphics and ImageIO to decode pictures. The GPU backend, the weight files, the tokenizer and the few
 kernels that lisa-image dispatches too are in [lisa-core](../lisa-core).
 
@@ -13,7 +13,11 @@ It runs the `qwen4exp` GGUF architecture of `unsloth/Qwen4-35B-A3B-GGUF` (tested
 
 - Images in prompts, through the checkpoint's vision tower.
 
-Text out only. Greedy or sampled decoding, both with MTP or DFlash2 drafts.
+And the `lfm3` one of `LiquidAI/LFM3-1.7B-GGUF` (tested with `Q4_K_M`): 24 blocks, 13 short convolutions, 5 attentions over
+the last 256 tokens and 6 over the whole context. No drafts and no images; 32,768 tokens per session unless `--ctx` asks
+for more (up to 262,144). Its weights have their own licence, with conditions on commercial use.
+
+Text out only. Greedy or sampled decoding, for Qwen 4 both with MTP or DFlash2 drafts.
 
 ## Images
 
@@ -41,6 +45,8 @@ WebP, GIF (its first frame), HEIC and whatever else macOS decodes.
 | `src/main.c` | Command line: sessions, prompt processing, serial / MTP / multi-session decoding |
 | `src/lisa.c`, `include/lisa.h` | The library API: the model's load, sessions, their settings |
 | `src/engine/` | What runs the sessions: prompts (`prompt.c`), decode steps (`decode.c`), DFlash2 cycles (`cycle.c`), a cycle's rows (`steps.c` their costs, `accept.c` their chances), `snapshot.c` |
+| `src/models/` | What a model gives the engine (`models.h`), and what the models share: key/value pages and the prefix cache (`pages.c`), logits and picks (`head.c`) |
+| `src/models/lfm3/` | The LFM3 graph, weights and states (`lfm3.c`) |
 | `src/models/qwen4/` | The Qwen 4 graph: forwards (`qwen4.c`), weights and buffers (`load.c`), attention and its pages (`kv.c`), recurrent layers (`gdn.c`), PLE (`ple.c`), images and their tower (`vision.c`), mixes and experts (`blocks.c`), the draft (`dflash.c`), `snapshot.c` |
 | `src/kernels/` | Its Metal kernels, by subject; Splash's but for the files named as lisa's here (see NOTICE): |
 | `src/kernels/abi/`, `common/` | The parameters shared with the host, the tiles' code |
@@ -48,7 +54,7 @@ WebP, GIF (its first frame), HEIC and whatever else macOS decodes.
 | `src/kernels/attention/` | Attention, its block indexer, RoPE, the key/value pages' commits |
 | `src/kernels/recurrent/` | The gated delta rule, prompt and decode, and its cached states' codec |
 | `src/kernels/experts/` | Routing, grouping and the expert passes |
-| `src/kernels/model/` | Hyper-connections, the n-gram embedding; lisa's `qwen4.metal` (embedding, PLE, norms, copies) and `sampling.metal` |
+| `src/kernels/model/` | Hyper-connections, the n-gram embedding; lisa's `qwen4.metal` (embedding, PLE, norms, copies), `lfm3.metal` (all of LFM3 but its projections) and `sampling.metal` |
 | `src/kernels/draft/` | lisa's DFlash2 draft: its layers (`dflash.metal`), its verify tree (`tree.metal`) |
 | `src/chat.c` | The turn format as text (`lisa_visible`, `lisa_calls`, `lisa_reply`); it reads only `lisa_info()` |
 | `tests/stub.c` | A scripted stand-in for the engine, linked with `src/chat.c` by the lisa-code and lisa-serve tests |
@@ -70,7 +76,7 @@ make lib                   # build/liblisa-text.a and build/liblisa-text.dylib, 
 | `-p` | Prompt; repeat for several sessions |
 | `-n` | Tokens to generate (default 128) |
 | `-c` | Chat template |
-| `--ctx` | Tokens per session (default: as many as the RAM budget allows, up to the model's 1M) |
+| `--ctx` | Tokens per session (default: as many as the RAM budget allows, up to the model's 1M; 32,768 for LFM3) |
 | `--depth` | MTP drafts per verify: `auto` (default) or 0 to 3 |
 | `--draft` | A DFlash2 draft in place of MTP: a Hugging Face cache id (`incoai/Qwen4-35B-A3B-DFlash2`), a directory or a `.safetensors` path |
 

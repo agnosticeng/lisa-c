@@ -1,6 +1,6 @@
 # lisa-core
 
-What the engines share: [lisa-text](../lisa-text) (Qwen 4) and [lisa-image](../lisa-image) (images from prompts). It holds the
+What the engines share: [lisa-text](../lisa-text) (Qwen 4, LFM3) and [lisa-image](../lisa-image) (images from prompts). It holds the
 GPU backend and the Metal kernels both use, the weight files, the tokenizer and the preparation of pictures, in plain C but for the
 Metal backend. It is not a library of its own: each engine compiles the sources it needs into its library, so an app can
 load either one without the other.

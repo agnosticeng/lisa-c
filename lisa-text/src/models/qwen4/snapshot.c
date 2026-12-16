@@ -1,7 +1,6 @@
 // lisa-text: a session's state copied, cleared, rolled back, saved and restored.
 #include "model.h"
 
-int part_io(void *p, size_t n, FILE *f, int write) { return (write ? fwrite(p, 1, n, f) : fread(p, 1, n, f)) == n ? 0 : -1; }
 void copy(uint64_t from, uint64_t to, size_t bytes) { RUN("wcopy", (int)((bytes / 16 + 255) / 256), 1, 256, .p = {from, to}, .i = {(int)(bytes / 16)}); }
 
 // Splash's StateCache: a cached state's recurrent layers in GPU memory as its StateCodec writes them (int8 codes, a bf16
@@ -42,7 +41,7 @@ static int state_io(uint64_t state, FILE *f, int write, int ref) { // its coded 
 enum { TOKENS, HISTORY, RESIDUAL, RING, PARTS };
 static uint64_t part(int s, int i, int n, size_t *bytes) {
     const uint64_t at[PARTS] = {G.tok, G.ph, G.hm, G.dK};
-    const size_t len[PARTS] = {((size_t)(n + 8 < q4_ctx ? n + 8 : q4_ctx) + 16) * 4, PH_BYTES, 4 * D * 4, q4_dflash ? 2 * RING_BYTES : 0};
+    const size_t len[PARTS] = {((size_t)(n + 8 < sess_ctx ? n + 8 : sess_ctx) + 16) * 4, PH_BYTES, 4 * D * 4, q4_dflash ? 2 * RING_BYTES : 0};
     *bytes = len[i];
     return at_session(at[i], s);
 }
@@ -63,7 +62,7 @@ static int snapshot(int s, int n, FILE *f, int write, int cap, int ref) {
             if (part_io(host(cap ? G.capp + ((uint64_t)(cap - 1) * natt + r) * KPEND : kv_pend(s, r, 0)), KPEND, f, write)) return -1;
     }
     if (!write) images_scan(s, n);
-    return kv_pages_io(s, n, f, write, ref) || state_io(cell + conv, f, write, ref) ? -1 : 0;
+    return pages_io(s, n, f, write, ref) || state_io(cell + conv, f, write, ref) ? -1 : 0;
 }
 int q4_stash(int s, int cap, int n, FILE *f) { return snapshot(s, n, f, 1, cap, 1); }
 int q4_unstash(int s, int n, FILE *f, int ref) { return snapshot(s, n, f, 0, 0, ref); }
@@ -75,12 +74,12 @@ void q4_copy(int d, int s, int n) {
     for (int i = 0; i < PARTS; i++) { const uint64_t from = part(s, i, n, &len); memcpy(host(part(d, i, n, &len)), host(from), len); }
     memcpy(gdn[d].par, gdn[s].par, 2);
     memcpy(host(at_session(G.kpd, d)), host(at_session(G.kpd, s)), (size_t)2 * natt * KPEND);
-    kv_copy(d, s, n);
+    pages_copy(d, s, n);
     images_scan(d, n);
 }
 void q4_clear(int s) {
     gdn[s] = (struct Gdn){0}; images_clear(s);
-    kv_drop(s);
+    pages_drop(s);
     memset(host(at_session(G.gst, s)), 0, G.kpt - G.gst);
 }
 // The last forward's row `row` the last one session s keeps: its rows to it pend (a chain), its PLE history rolls back.

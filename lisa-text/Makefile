@@ -2,8 +2,8 @@
 # build/liblisa-text.dylib for an app that loads it at run time (dlopen); a release ships the second.
 # make check: build/decode_check (see tools/decode_check.c).
 CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c image/image.c metal/metal.m)
-SRC = $(wildcard src/models/qwen4/*.c) src/lisa.c $(wildcard src/engine/*.c) src/chat.c
-HDR = include/lisa.h $(wildcard src/*/*.h src/models/*/*.h ../lisa-core/src/*/*.h) Makefile
+SRC = $(wildcard src/models/*.c src/models/*/*.c) src/lisa.c $(wildcard src/engine/*.c) src/chat.c
+HDR = include/lisa.h $(wildcard src/*/*.h src/models/*.h src/models/*/*.h ../lisa-core/src/*/*.h) Makefile
 KERNELS = ../lisa-core/build/text.lzma
 CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common -DKERNELS='"../../build/text.lzma"' $(if $(CHECKS),-DLISA_CHECKS)
 

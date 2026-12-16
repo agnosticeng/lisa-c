@@ -1,13 +1,11 @@
 // lisa-text: Qwen 4's weights, its draft's and every buffer, at the load.
 #include "model.h"
-#include "../../../../lisa-core/src/tokenizer/tokenizer.h"
 #include <dispatch/dispatch.h>
 #include <sys/mman.h>
-#include <sys/sysctl.h>
 
 Layer Ls[NL + 1]; DLayer Dl[DL]; struct Weights W; struct DraftWeights Dw; struct Buffers G;
 float eps, rbase, deps, dbase;
-int nrec, natt, dtl[DL], dffn, q4_ctx, q4_verifying, q4_dflash, q4_tree, q4_cap[MAXL];
+int nrec, natt, dtl[DL], dffn, q4_verifying, q4_dflash, q4_tree;
 uint64_t gcell, capb;
 
 // The weights by name: each table's structure holds its tensors in the table's order.
@@ -117,14 +115,13 @@ static size_t layout(uint64_t base, int ctx, int nsess) {
     return alloc_used();
 }
 static void plan(int nsess, int ctx) { // the context, within the RAM (physical - 8 GiB) the mapped weights leave and one buffer; then the scratch
-    uint64_t mem; size_t ml = sizeof mem; sysctlbyname("hw.memsize", &mem, &ml, 0, 0);
     const int files = fmap[1] && draft_file != 1 ? 2 : 1, most = (int)kvi("qwen4exp.context_length"), want = ctx ? ctx : 131072; // longer only when asked: every session reserves its whole context
-    double room = (double)mem - 8.0 * (1 << 30) - (double)fsz[0] - (files > 1 ? (double)fsz[1] : 0);
+    double room = (double)ram_room(files);
     if (room > (double)gpu_max_buffer()) room = (double)gpu_max_buffer();
     int fit = ((want < most ? want : most) + 255) & ~255;
     while (fit >= 256 && (double)layout(0, fit, nsess) > room) fit -= 256;
     if (want < 256 || fit < 256 || (ctx && fit < ctx)) fatal("%d sessions of %d tokens do not fit the memory (at most %d each)", nsess, want, fit);
-    q4_ctx = fit;
+    sess_ctx = fit;
     layout(gpu_init((void *const *)fmap, fsz, files, layout(0, fit, nsess)), fit, nsess);
 }
 
@@ -194,8 +191,7 @@ static void narrow(Layer *L) {
     for (int i = 0; i < 257 * D; i++) { const uint32_t u = from[i >= 256 * D][i % (256 * D)]; lost |= u & 0xffff; to[i] = (uint16_t)(u >> 16); }
     if (lost) L->gib = 0;
 }
-void q4_load(const char *model, int nsess, int ctx, const char *draft) {
-    const int files = gguf_open(model);
+void q4_load(int files, int nsess, int ctx, const char *draft) {
     draft_file = files;
     model_weights();
     if (draft) draft_weights(draft, files);
@@ -224,7 +220,7 @@ void q4_load(const char *model, int nsess, int ctx, const char *draft) {
     uint64_t *h = host(G.hc), n;
     for (int i = 0; i < 3; i++) { const void *v = kva(key("qwen4exp.ple.%s", hash[i]), &n); memcpy(h, v, n * 8); h += n; }
     kv_init(nsess, pool_bytes);
-    tok_init();
+    H = (struct Head){G.tok, G.smp, G.lg, G.vout, G.pkp, NV};
 }
 
 // The chat template of the Qwen 4 GGUF, as data (see include/lisa.h).

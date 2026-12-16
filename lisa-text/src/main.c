@@ -20,6 +20,7 @@ static int image_tokens(const char *path, int *tok, int n, int cap) {
     void *data = malloc(bytes + 1);
     if (fread(data, 1, bytes, f) != bytes) fatal("cannot read %s", path);
     fclose(f);
+    if (!lisa_info()->image_open) fatal("%s reads no images", lisa_info()->name);
     n = text_tokens(lisa_info()->image_open, tok, n, cap - LISA_IMAGE_ROWS);
     const int k = lisa_image(data, bytes, tok + n);
     if (k < 0) fatal("%s: %s", path, lisa_error());
@@ -57,10 +58,12 @@ int MAIN(int argc, char **argv) {
     fprintf(stderr, "loaded in %.2f s: %d session%s\n", t1 - t0, ns, ns > 1 ? "s" : "");
     int sess[MAXS], live[MAXS], got[MAXS], ptot = 0, cap = 1 << 20, *tok = malloc(sizeof(int) * cap);
     for (int s = 0; s < ns; s++) {
-        int n = chat ? text_tokens("<|im_start|>user\n", tok, 0, cap) : 0;
+        const lisa_chat *f = lisa_info();
+        int n = strncmp(prompts[s], f->start, strlen(f->start)) || !*f->start ? text_tokens(f->start, tok, 0, cap) : 0;
+        if (chat) n = text_tokens(f->open[LISA_USER], tok, n, cap);
         for (int i = 0; i < np; i++) n = image_tokens(pictures[i], tok, n, cap);
         char *text = malloc(strlen(prompts[s]) + 128);
-        sprintf(text, chat ? "%s<|im_end|>\n<|im_start|>assistant\n" : "%s", prompts[s]);
+        sprintf(text, "%s%s%s", prompts[s], chat ? f->close[LISA_USER] : "", chat ? f->open[LISA_ASSISTANT] : "");
         n = text_tokens(text, tok, n, cap);
         sess[s] = lisa_session(); live[s] = 1; got[s] = 0; ptot += n;
         if (sess[s] < 0 || lisa_append(sess[s], tok, n)) fatal("%s", lisa_error());

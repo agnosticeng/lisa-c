@@ -5,13 +5,13 @@
 // The draft proposes from the narrow tokens while the session's last 64 (its anchor among them) lie in them, from the
 // wide ones while they lie in those, else from the whole vocabulary (Splash's DFlashDraft::step): 0, 1 or 2.
 static int vocabulary(int s) {
-    const int *tk = q4_tokens(s), p = S[s].len;
+    const int *tk = sess_tokens(s), p = S[s].len;
     int w = 0;
     for (int i = p > 63 ? p - 63 : 0; i <= p; i++)
         if (tk[i] >= Q4_DNARROW && tk[i] < Q4_DSPECIAL) { if (tk[i] >= Q4_DWIDE) return 2; w = 1; }
     return w;
 }
-static int room(int n, const int *sess, int more) { for (int i = 0; i < n; i++) if (S[sess[i]].len + 2 * Q4_VROWS + more + 4 > q4_ctx) return 0; return 1; }
+static int room(int n, const int *sess, int more) { for (int i = 0; i < n; i++) if (S[sess[i]].len + 2 * Q4_VROWS + more + 4 > sess_ctx) return 0; return 1; }
 // Sessions draft together, a lane each; more of them leave each lane too few rows for its draft's block to pay
 int cycle_fits(int n, const int *sess) { return n <= LANES && room(n, sess, Q4_DBLOCK); }
 
@@ -103,8 +103,8 @@ void cycle_start(void) {
     if (checks.stat) { atexit(report); signal(SIGTERM, stopped); } // a stopped server prints them too
     if (checks.vlog) logits = fopen(checks.vlog, "wb");
     if (!checks.force) return;
-    FILE *f = fopen(checks.force, "r"); int m = 0, *ids = malloc(sizeof(int) * q4_ctx); // whitespace-separated ids, which the walks follow
-    while (f && m < q4_ctx && fscanf(f, "%d", &ids[m]) == 1) m++;
+    FILE *f = fopen(checks.force, "r"); int m = 0, *ids = malloc(sizeof(int) * sess_ctx); // whitespace-separated ids, which the walks follow
+    while (f && m < sess_ctx && fscanf(f, "%d", &ids[m]) == 1) m++;
     if (f) fclose(f);
     q4_dforce(ids, m); free(ids);
 }
@@ -134,7 +134,7 @@ void cycle_log(const struct Cycle *c) {
         // LISA_VLOG: a kept row's logits after the position it picks, its row, its depth and the cycle's rows and lanes
         for (int j = 0; logits && j < c->kept[i]; j++) {
             const int h[5] = {S[c->sess[i]].len - c->kept[i] + j + 1, first + row[j], j, c->total, c->n};
-            fwrite(h, sizeof h, 1, logits); fwrite(q4_logits(first + row[j]), sizeof(float), (size_t)q4_vocab(), logits);
+            fwrite(h, sizeof h, 1, logits); fwrite(head_logits(first + row[j]), sizeof(float), (size_t)H.nv, logits);
         }
     }
     const double add[11] = {1, c->total, kept, c->expect, c->price, ms[4], gpu, ms[0], ms[1], ms[2], ms[3]};

@@ -68,7 +68,7 @@ void chances_keep(int s, int lane) {
 // latest earlier occurrence of the longest suffix (3 to 64 tokens) that ends at its pending pick, at most `most`; their
 // chances the running products of the lookup rates, for an unknown agreement.
 static int chain(int s, int most, float *c) {
-    const int *tk = q4_tokens(s), len = S[s].len;
+    const int *tk = sess_tokens(s), len = S[s].len;
     int at = -1, match = 2, n = 0; float p = 1;
     for (int j = len - 1; j >= 0; j--) {
         int m = 0;
@@ -187,7 +187,7 @@ int measure_steps(const char *model, const char *draft) {
     for (int n = 1; n <= LANES; n++) points(n);
     if (!q4_dflash || checks.notable) return 0; // without tables a cycle takes a draft's block a lane
     uint64_t h = 1469598103934665603ull;
-    snprintf(key, sizeof key, "%s|%s|kv8|ctx%d", model, draft, q4_ctx);
+    snprintf(key, sizeof key, "%s|%s|kv8|ctx%d", model, draft, sess_ctx);
     for (const char *c = key; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
     const char *home = checks.nostepcache ? NULL : getenv("HOME");
     if (home) snprintf(path, sizeof path, "%s/.cache/lisa/steps-%016llx.txt", home, (unsigned long long)h), recall(path, most);

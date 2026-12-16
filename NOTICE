@@ -5,7 +5,7 @@ IQ4_XS) and the qwen4exp computation graph follow ggml / llama.cpp
 (https://github.com/ggml-org/llama.cpp, MIT License, Copyright (c) 2023-2026 The ggml
 authors), revision 74e7f44650e264c311e777cd894e24f9847dc050 (src/models/qwen4exp.cpp,
 ggml/src/ggml-cpu/ops.cpp). In src/kernels of lisa-core and lisa-text, common/prelude.h, linear/weights.metal,
-model/qwen4.metal, model/sampling.metal and draft/ are written for this project, some after Splash's (below); every
+model/qwen4.metal, model/lfm3.metal, model/sampling.metal and draft/ are written for this project, some after Splash's or MLX's (below); every
 other file is Splash's own. The IQ4 code book values are those of ggml.
 
 The forwards run Metal kernels vendored from Splash
@@ -33,7 +33,7 @@ lisa's own kernels and host code follow Splash (Apache License 2.0) at the same 
 - The sharded greedy pick (lisa-text/src/kernels/model/sampling.metal, pickg and pickr; kernels/decode/sampling.metal,
   decode_sample_argmax_sharded and _reduce).
 - The paged key/value cache, its prefix cache, the int8 cached states and the QSA indexer's use
-  (lisa-text/src/models/qwen4/kv.c and snapshot.c; runtime/engine/KvPool, runtime/ops/PagedAttention, BlockIndexer and
+  (lisa-text/src/models/pages.c, lisa-text/src/models/qwen4/kv.c and snapshot.c; runtime/engine/KvPool, runtime/ops/PagedAttention, BlockIndexer and
   StateCodec), and the recurrent states kept without a state per row, the kept path folded in at the start of the next
   verify from a pending tape (gdn.c; runtime/ops/GDN).
 - The DFlash2 draft (lisa-text/src/kernels/draft, lisa-text/src/models/qwen4/dflash.c): which target rows it reads
@@ -47,11 +47,19 @@ lisa's own kernels and host code follow Splash (Apache License 2.0) at the same 
   runtime/model/StepCosts.cpp), the acceptance model and the lookup rates, with their fitted tables (accept.c;
   VerifyBudget, LookupAcceptance), the draft layers run ahead and the rows capped by the tokens left (dflash.c;
   runtime/model/Runtime.cpp).
+- LFM3's attention over a prompt (lisa-text/src/kernels/model/lfm3.metal, l3_prompt; kernels/shared/dense_attention,
+  revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d).
 - Images (revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d): the vision tower's graph and tile choice
   (lisa-text/src/models/qwen4/vision.c; runtime/ops/Vision.cpp, DenseLinear), the images' rows and RoPE positions in a
   prompt (the same file; runtime/model/Runtime.cpp), their preparation (lisa-core/src/image/image.c; server/images.py) and
   the data URLs a server takes (lisa-serve/src/render.c; server/images.py). The resize follows Pillow's bicubic filter
   (https://github.com/python-pillow/Pillow, MIT-CMU License), written anew.
+
+LFM3 (lisa-text/src/models/lfm3, lisa-text/src/kernels/model/lfm3.metal): the graph follows llama.cpp's
+(src/models/lfm3.cpp, MIT License, revision cbb75a96b7249f211300db455ea02178a7859c14) and Hugging Face transformers'
+(modeling_lfm3.py, Apache License 2.0, Copyright 2026 The HuggingFace Team); its attention over one row, l3_step, derives
+from MLX's sdpa_vector (https://github.com/ml-explore/mlx, MIT License, Copyright (c) 2023 Apple Inc.); the rest is
+written for this project.
 
 lisa-image dispatches the dense projections and the vision tower above. Its im_attention (lisa-image/src/kernels/image/attention.metal) is
 derived from Splash's dense_attention (Apache License 2.0, revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d). Its model

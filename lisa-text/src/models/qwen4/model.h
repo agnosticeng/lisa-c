@@ -57,8 +57,8 @@ extern int dtl[DL], dffn;        // the draft's target layers, its intermediate 
 extern float eps, rbase, deps, dbase; // the norms' epsilon and the RoPE's base, the model's and the draft's
 extern int nrec, natt;           // recurrent layers, attention layers (the MTP block's the last)
 
-// a recurrent layer's bytes: convolution rows, state, tape (gdn_tape_layer_bytes); most sessions
-enum { GC_LAYER = 3 * 8192 * 2, GR_LAYER = 32 * 16384 * 4, GT_LAYER = 461824, GSES = 64 };
+// a recurrent layer's bytes: convolution rows, state, tape (gdn_tape_layer_bytes)
+enum { GC_LAYER = 3 * 8192 * 2, GR_LAYER = 32 * 16384 * 4, GT_LAYER = 461824 };
 enum { PH_BYTES = 9 * 8192 * 4, RING_BYTES = DL * 2 * DRING * 128 * 2 }; // a session's PLE history; its draft ring's keys or values
 enum { TTR_L = 256, TRES_L = 32, TLAB_L = 128, TCAL = 160 }; // a lane's tree, outcome, labels and estimates (two slots), in words
 enum { DW_KEPT = 0, DW_TOK = 1, DW_ROW = 20, DW_MOVES = 21, DW_LEN = 22, DW_PATH = 23 }; // dwalk's outcome
@@ -90,8 +90,8 @@ enum { ONE, GDN, ATT, DFT, DFN, SLOT, SLOTB, SLOTA, LROW, MASK, SCORE, PAGE, CTX
     X(score, 4, SCORE) X(kmask, TM * 4, MASK) X(krm, QS * 4, ONE) X(klist, KLISTS * KSTRIDE * 4, ONE) X(kcnt, KLISTS * 4, ONE) X(apw, KW * 128 * 256 * 4, ONE) X(aps, KW * 128 * 2 * 4, ONE) \
     X(kpath, 64 * 2 * 32, ONE) X(krec, 64 * KRECS * 16, ATT) X(pool, 1, POOL) \
     /* the heads: logits, picks, each session's sampler, the greedy pick's partials; MTP: paired inputs, in bf16, residual rows of two steps, copied rows' ids */ \
-    X(lg, NV * 4, LROW) X(vout, QS * 4, ONE) X(smp, GSES * 8 * 4, ONE) X(pkv, QS * 16 * 4, ONE) X(pki, QS * 16 * 4, ONE) X(cat, TM * 4 * 2 * D * 4, ONE) X(catb, 64 * 2 * D * 2, ONE) X(hrow, 2 * QD * 4 * D * 4, ONE) X(hids, 16 * 64 * 4, ONE) \
-    /* states captured inside a prompt forward (q4_cap): a GDN cell, the PLE history, the draft ring; their pending keys */ \
+    X(lg, NV * 4, LROW) X(vout, QS * 4, ONE) X(smp, GSES * 8 * 4, ONE) X(pkp, QS * 32 * 4, ONE) X(cat, TM * 4 * 2 * D * 4, ONE) X(catb, 64 * 2 * D * 2, ONE) X(hrow, 2 * QD * 4 * D * 4, ONE) X(hids, 16 * 64 * 4, ONE) \
+    /* states captured inside a prompt forward (cap_at): a GDN cell, the PLE history, the draft ring; their pending keys */ \
     X(cap, 1, SLOTB) X(capp, KPEND, SLOTA) \
     /* the draft's context: captured hidden rows, in bf16, projected, normed, in bf16, keys and values; kept rows' ids */ \
     X(dcap, TM * DCAP * 4, DFT) X(dxh, 64 * DCAP * 2, DFT) X(dcx, QS * D * 4, DFT) X(dcn, QS * D * 4, DFT) X(dhh, 64 * D * 2, DFT) X(dckv, DL * QS * 512 * 2, DFT) X(mid, QS * 4, DFT) \
@@ -111,7 +111,6 @@ enum { ONE, GDN, ATT, DFT, DFN, SLOT, SLOTB, SLOTA, LROW, MASK, SCORE, PAGE, CTX
 #define ADDRESS(f, ...) uint64_t f;
 extern struct Buffers { BUFFERS(ADDRESS) SESSION_BUFFERS(ADDRESS) } G;
 extern uint64_t gcell, capb; // a GDN cell's bytes, a capture slot's
-static inline uint64_t at_session(uint64_t buffer, int s) { return buffer + (uint64_t)s * sess_stride; }
 
 // gdn.c. The lanes of a forward: runs of one session's rows (lanes_of)
 typedef struct { int s, first, n; } Lane; // session, first row, rows
@@ -155,16 +154,33 @@ void attention(Layer *L, int T);
 void kv_end(int g);
 void kv_commit(int g, uint64_t paths);
 uint64_t kv_pend(int s, int r, int other);
-int kv_pages_io(int s, int n, FILE *f, int write, int ref);
-void kv_copy(int d, int s, int n);
-void kv_drop(int s);
 
 // vision.c. The sessions' images: forgotten; a token's RoPE position (time, row, column);
 // the current forward's image rows (into the embeddings at `to`, or only whether there are any)
+int q4_image(const void *data, size_t bytes, int *tok, const char **err);
+void q4_image_free(const int *tok);
+int q4_images_known(int s, int len, const int *tok, int n);
+void images_scan(int s, int end);
+int q4_images_encode(int s, int from, int to, int first);
 void images_clear(int s);
 void position(int s, int p, uint32_t to[3]);
 int image_rows(int T, uint64_t to);
 
 // snapshot.c
 void copy(uint64_t from, uint64_t to, size_t bytes); // a dispatch, 16 bytes at least
-int part_io(void *p, size_t n, FILE *f, int write); // n bytes at p written to f or read from it; -1 when short
+void q4_clear(int s);
+void q4_copy(int d, int s, int n);
+int q4_stash(int s, int cap, int n, FILE *f);
+int q4_unstash(int s, int n, FILE *f, int ref);
+void q4_state_free(int i);
+size_t q4_state_bytes(void);
+int q4_state_save(int i, FILE *f);
+const char *q4_identity(void);
+
+// gdn.c: a held step's cells, tape slots and pending paths
+void q4_hold(void);
+void q4_unhold(void);
+
+// load.c
+void q4_load(int files, int nsess, int ctx, const char *draft);
+extern const lisa_chat q4_chat;

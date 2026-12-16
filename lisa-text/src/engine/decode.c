@@ -16,7 +16,7 @@ static void timed(double t, int n) {
     before.n = 0;
 }
 static int depth(int n, const int *sess) {
-    int top = mtp < 0 ? 0 : mtp ? mtp : DEPTH, best = 0; double most = 0;
+    int top = mtp < 0 || !model->mtp ? 0 : mtp ? mtp : DEPTH, best = 0; double most = 0;
     while (top && (n > LANES || n * (top + 1) > VROWS)) top--;
     if (mtp) return top;
     for (int d = 0; d <= top; d++) {
@@ -37,7 +37,7 @@ static void encode_plain(int n, const int *sess) {
     gpu_begin();
     for (int c = 0; c < n; c += LANES) {
         const int k = n - c < LANES ? n - c : LANES;
-        rows(k, sess + c, p + c); q4_forward(k, 2);
+        rows(k, sess + c, p + c); model->forward(k, 2);
         if (q4_dflash) q4_commit(k, 0); // every row is kept: the draft's context
     }
 }
@@ -51,12 +51,13 @@ static int plain(int n, const int *sess, int *out, int *nout) {
     for (int i = 0; i < n; i++) {
         struct Session *s = &S[sess[i]];
         if (i >= (n - 1) / LANES * LANES) s->lg = i % LANES; // the last forward's rows keep their logits
-        out[i * LISA_STEP] = q4_tokens(sess[i])[s->len++]; nout[i] = 1;
+        out[i * LISA_STEP] = sess_tokens(sess[i])[s->len++]; nout[i] = 1;
         s->draft = 0; s->gpick = 1;
-        hold &= s->len + 5 <= q4_ctx;
+        hold &= s->len + 5 <= sess_ctx;
     }
     if (!hold) return 0;
-    q4_hold(); encode_plain(n, sess); gpu_hold();
+    if (model->hold) model->hold();
+    encode_plain(n, sess); gpu_hold();
     nx.on = 1; nx.n = n;
     for (int i = 0; i < n; i++) nx.s[i] = sess[i], nx.len[i] = S[sess[i]].len;
     return 0;
@@ -66,7 +67,7 @@ static int plain(int n, const int *sess, int *out, int *nout) {
 static void first_drafts(int n, const int *sess) {
     int p[LANES], ids[LANES];
     for (int i = 0; i < n; i++) p[i] = S[sess[i]].len;
-    gpu_begin(); rows(n, sess, p); q4_forward(n, 2);
+    gpu_begin(); rows(n, sess, p); model->forward(n, 2);
     if (q4_dflash) q4_commit(n, 0);
     for (int i = 0; i < n; i++) p[i]++, ids[i] = i;
     rows(n, sess, p); q4_mtp(n, q4_h(0, 0), 2); q4_hcopy(n, 1, q4_h(1, 0), q4_hm(), ids);
@@ -94,8 +95,8 @@ static void verify_drafts(int n, const int *sess, int d, int *keep) {
     gpu_wait(gpu_submit());
     for (int i = 0; i < n; i++) { // row k picked tokens[len + 1 + k] by its session's sampler (pick, on the GPU)
         struct Session *s = &S[sess[i]];
-        const int *pick = q4_picks() + i * (d + 1);
-        int *tk = q4_tokens(sess[i]) + s->len, a = 0, k = 0;
+        const int *pick = head_picks() + i * (d + 1);
+        int *tk = sess_tokens(sess[i]) + s->len, a = 0, k = 0;
         while (a < d && tk[1 + a] == pick[a]) a++;
         for (int j = 0; j <= a && j < d; j++) s->acc[j] = 0.98f * s->acc[j] + (j < a), s->tries[j] = 0.98f * s->tries[j] + 1;
         while (k < a && !lisa_eog(tk[k])) k++; // rows 0..k are consumed
@@ -122,18 +123,18 @@ static void verify_drafts(int n, const int *sess, int d, int *keep) {
 static void pick_again(int s) {
     struct Session *x = &S[s];
     if (x->lg < 0 || !x->gpick || x->gver == x->ver) return;
-    int *tk = q4_tokens(s) + x->len;
+    int *tk = sess_tokens(s) + x->len;
     settle();
     const int was = *tk;
     sampler(s);
-    gpu_begin(); q4_pick(s, x->len, x->lg); gpu_wait(gpu_submit());
+    gpu_begin(); head_pick(s, x->len, x->lg); gpu_wait(gpu_submit());
     if (*tk != was) x->draft = 0; // the draft followed it
 }
 int lisa_next(int s) {
     if (s < 0 || s >= ns || !S[s].live || !S[s].len) return -1;
     gpu_idle(); // the queue runs in order: the last submission done, the one that made the pick is
     pick_again(s);
-    return q4_tokens(s)[S[s].len];
+    return sess_tokens(s)[S[s].len];
 }
 // One step for n sessions; tokens[len] of each is its pending pick.
 int lisa_decode(int n, const int *sess, const lisa_sampler *smp, int *out, int *nout) {
@@ -151,18 +152,18 @@ int lisa_decode(int n, const int *sess, const lisa_sampler *smp, int *out, int *
     if (q4_dflash && !exact && cycle_fits(n, sess)) { drop(); lg_none(); return cycle(n, sess, out, nout); }
     // an exact session decodes without drafts; more sessions than a cycle's lanes verify MTP's
     d = exact || (q4_dflash && n == 1) ? 0 : depth(n, sess);
-    for (int i = 0; i < n; i++) if (S[sess[i]].len + d + 4 > q4_ctx) return fail("context full (%d of %d tokens)", S[sess[i]].len, q4_ctx);
+    for (int i = 0; i < n; i++) if (S[sess[i]].len + d + 4 > sess_ctx) return fail("context full (%d of %d tokens)", S[sess[i]].len, sess_ctx);
     if (!d) { before.t = t; before.n = n; before.d = 0; return plain(n, sess, out, nout); }
     settle();
     lg_none();
     for (int i = 0; i < n; i++) if (S[sess[i]].draft) with[m] = sess[i], at[m++] = i; else without[k++] = sess[i];
-    for (int i = 0; i < n; i++) out[i * LISA_STEP] = q4_tokens(sess[i])[S[sess[i]].len], nout[i] = 1;
+    for (int i = 0; i < n; i++) out[i * LISA_STEP] = sess_tokens(sess[i])[S[sess[i]].len], nout[i] = 1;
     if (k) first_drafts(k, without);
     else before.t = t, before.n = n, before.d = d; // only steps whose every session verifies drafts time depth d
     if (m) verify_drafts(m, with, d, keep);
     for (int i = 0; i < m; i++) {
         nout[at[i]] = keep[i] + 1;
-        memcpy(out + at[i] * LISA_STEP, q4_tokens(with[i]) + S[with[i]].len - keep[i] - 1, sizeof(int) * (size_t)(keep[i] + 1));
+        memcpy(out + at[i] * LISA_STEP, sess_tokens(with[i]) + S[with[i]].len - keep[i] - 1, sizeof(int) * (size_t)(keep[i] + 1));
     }
     return 0;
 }

@@ -2,144 +2,42 @@
 #include "model.h"
 
 // Splash's paged KV cache (ops/PageStorage, engine/KvPool, ops/PagedAttention, ops/BlockIndexer; int8 pages): pages of
-// KPT tokens in extents of extent_pages pages, each extent holding every attention layer's keys, key scales, values and
+// KPT tokens in extents of pool.extent pages, each extent holding every attention layer's keys, key scales, values and
 // value scales, then the index plane of every layer's pooled indexer keys. A page entry is its extent's address | its
 // index (low 14 bits). A session holds a list of pages and its tables of entries: the page table, the index table, and
 // the MTP block's (its layer as region 0, for the commits). Full pages may be shared; a session writes only from its
-// position on, and a shared page it would write is copied first.
-static uint32_t extent_pages, extents, pages, free_pages, most_pages;
-static struct { uint64_t at; uint8_t *host; } extent[257];
-static int (*reclaim)(void); // lets go of one cached state when the pool is at its budget
-// A page: its users, and its key when a cached state's full page (0: none): its tokens' hash after its parent's key
-// (Splash's KvCache block dedup). Pages of one bucket are chained: next is a page + 1, or 0.
-static struct { uint64_t key; uint32_t next, ref; } *page;
-static uint32_t *free_list, bucket[1 << 16];
-static struct { uint32_t *page; int n; } held[GSES]; // each session's pages
-static uint32_t table_pages, mask_words, score_rows; // a session's table entries; words of a block mask; rows of scores the scratch holds
-static size_t extent_bytes(void) { return (size_t)extent_pages * natt * (KPL + KPI); }
-
-static uint32_t *bucket_of(uint64_t k) { return &bucket[(k * 0x9E3779B97F4A7C15ull) >> 48]; }
-static void unkey(uint32_t g) {
-    if (!page[g].key) return;
-    uint32_t *at = bucket_of(page[g].key);
-    while (*at != g + 1) at = &page[*at - 1].next;
-    *at = page[g].next; page[g].key = 0;
-}
-static void pool_add(uint64_t at, uint8_t *h) {
-    const uint64_t aligned = (at + 0xffff) & ~0xffffull;
-    extent[extents].at = aligned; extent[extents++].host = h + (aligned - at);
-    page = realloc(page, (pages + extent_pages) * sizeof *page); memset(page + pages, 0, extent_pages * sizeof *page);
-    free_list = realloc(free_list, (pages + extent_pages) * sizeof *free_list);
-    for (uint32_t i = extent_pages; i-- > 0;) free_list[free_pages++] = pages + i;
-    pages += extent_pages;
-}
+// position on, and a shared page it would write is copied first (../pages.c).
+static uint32_t mask_words, score_rows; // words of a block mask; rows of scores the scratch holds
+static size_t extent_bytes(void) { return (size_t)pool.extent * natt * (KPL + KPI); }
 void kv_plan(int ctx, int nsess, size_t *unit) {
     const long n = lround((double)(128 << 20) / ((double)natt * (KPL + KPI)) / 256); // the multiple of 256 pages nearest 128 MiB
-    extent_pages = (uint32_t)(n < 1 ? 1 : n) * 256;
-    table_pages = (uint32_t)(ctx + 15 + KPT - 1) / KPT;
+    pool.tokens = KPT; pool.extent = (uint32_t)(n < 1 ? 1 : n) * 256;
+    pool.table = (uint32_t)(ctx + 15 + KPT - 1) / KPT;
+    pool.parts = (uint32_t)natt * 5; pool.extent_bytes = extent_bytes();
     // Splash's indexer geometry (Qwen4Steps): bitmap words of the window and its scratch slack, a prefill batch of
     // scores the native window's 256 rows' scratch holds
     mask_words = (uint32_t)((ctx + 15) / 4 + 3 + 31) / 32;
     const uint32_t native = (uint32_t)((kvi("qwen4exp.context_length") + 15) / 4 + 3 + 31) / 32, r = 256 * native / mask_words / 8 * 8;
     score_rows = r < 16 ? 16 : r;
-    unit[PAGE] = table_pages; unit[MASK] = mask_words; unit[SCORE] = (size_t)score_rows * mask_words * 32;
-    unit[POOL] = ((size_t)(nsess + 1) * table_pages + extent_pages - 1) / extent_pages * extent_bytes() + 0x10000; // every session's context and one more's
+    unit[PAGE] = pool.table; unit[MASK] = mask_words; unit[SCORE] = (size_t)score_rows * mask_words * 32;
+    unit[POOL] = ((size_t)(nsess + 1) * pool.table + pool.extent - 1) / pool.extent * extent_bytes() + 0x10000; // every session's context and one more's
 }
-void kv_init(int nsess, size_t pool) {
-    const uint64_t at = (G.pool + 0xffff) & ~0xffffull;
-    for (size_t i = 0; (i + 1) * extent_bytes() < pool; i++) pool_add(at + i * extent_bytes(), host(at + i * extent_bytes()));
-    most_pages = pages;
-    for (int i = 0; i < nsess; i++) held[i].page = malloc(table_pages * sizeof(uint32_t));
-    for (int i = 0; i < 32; i++) ((float *)host(G.ropf))[i] = powf(rbase, -(float)i / 32); // RopeScaling rotaryInverseFrequencies
-}
-void q4_cache_pages(size_t bytes, int (*fn)(void)) { most_pages = pages + (uint32_t)(bytes / extent_bytes()) * extent_pages; reclaim = fn; }
-
 // A page's parts in host memory: for each region its keys, key scales, values and value scales, then its index slice
-typedef struct { uint8_t *at; size_t n; } Part;
 static Part page_part(uint32_t g, int i) {
     static const struct { int before, bytes; } part[] = {{0, 16384}, {16384, 256}, {16640, 16384}, {33024, 256}, {0, KPI}};
-    const size_t E = extent_pages, x = g % E, r = (size_t)i / 5;
+    const size_t E = pool.extent, x = g % E, r = (size_t)i / 5;
     const int k = i % 5;
     return (Part){extent[g / E].host + E * (k < 4 ? r * KPL + part[k].before : natt * (size_t)KPL + r * KPI) + x * part[k].bytes, part[k].bytes};
 }
-static uint32_t page_take(void) {
-    while (!free_pages) { // a new extent within the budget, or the cache lets go of a state (Splash's reclaim)
-        void *h; uint64_t a = 0;
-        if (pages + extent_pages <= most_pages && extents < 256 && (a = gpu_extent(extent_bytes() + 0x10000, &h, 1))) pool_add(a, h);
-        else if (!reclaim || !reclaim()) fatal("the KV pool is full (%u pages)", pages);
-    }
-    const uint32_t g = free_list[--free_pages];
-    page[g].ref = 1;
-    return g;
-}
-static uint32_t page_new(const uint32_t *from) { // a page of its own: from's bytes, or zeros (KvPool::clearPage)
-    const uint32_t g = page_take();
-    for (int i = 0; i < natt * 5; i++) { const Part d = page_part(g, i); if (from) memcpy(d.at, page_part(*from, i).at, d.n); else memset(d.at, 0, d.n); }
-    return g;
-}
-static void page_drop(uint32_t g) { if (!--page[g].ref) { unkey(g); free_list[free_pages++] = g; } }
 static void page_put(int s, int i, uint32_t g) {
-    const uint64_t at = extent[g / extent_pages].at, index = at + (uint64_t)extent_pages * natt * KPL, mtp = (uint64_t)(natt - 1) * extent_pages;
+    const uint64_t at = extent[g / pool.extent].at, index = at + (uint64_t)pool.extent * natt * KPL, mtp = (uint64_t)(natt - 1) * pool.extent;
     const uint64_t to[4] = {G.kpt, G.kit, G.kmp, G.kmi}, entry[4] = {at, index, at + mtp * KPL, index + mtp * KPI};
-    for (int k = 0; k < 4; k++) ((uint64_t *)host(at_session(to[k], s)))[i] = entry[k] | g % extent_pages;
-    held[s].page[i] = g;
+    for (int k = 0; k < 4; k++) ((uint64_t *)host(at_session(to[k], s)))[i] = entry[k] | g % pool.extent;
 }
-// Session s writes positions from `first` and holds `end` tokens: its pages from first's on its own, end's covered
-static void need(int s, int first, int end) {
-    if (end > (int)table_pages * KPT) end = (int)table_pages * KPT;
-    for (int i = first / KPT; i < held[s].n; i++) {
-        const uint32_t old = held[s].page[i];
-        if (page[old].ref == 1) { unkey(old); continue; } // its own page, written: no cached block any more
-        page_put(s, i, page_new(i * KPT < first ? &old : NULL)); page_drop(old);
-    }
-    while (held[s].n * KPT < end) page_put(s, held[s].n++, page_new(NULL));
-}
-void kv_drop(int s) { while (held[s].n) page_drop(held[s].page[--held[s].n]); }
-void kv_copy(int d, int s, int n) { // the pages wholly before n shared, the one of position n copied
-    kv_drop(d);
-    for (int i = 0; i <= n / KPT && i < held[s].n; i++) {
-        uint32_t g = held[s].page[i];
-        if (i < n / KPT) page[g].ref++; else g = page_new(&g);
-        page_put(d, i, g); held[d].n = i + 1;
-    }
-}
-static int page_io(uint32_t g, FILE *f, int write) {
-    for (int i = 0; i < natt * 5; i++) { const Part p = page_part(g, i); if (part_io(p.at, p.n, f, write)) return -1; }
-    return 0;
-}
-int q4_kv_pages(int n) { return ((n + 8 < q4_ctx ? n + 8 : q4_ctx) + KPT - 1) / KPT; }
-void q4_pages_free(const uint32_t *ids, int np) { for (int i = 0; i < np; i++) if (ids[i] < pages && page[ids[i]].ref) page_drop(ids[i]); }
-int q4_pages_save(const uint32_t *ids, int np, FILE *f) { for (int i = 0; i < np; i++) if (page_io(ids[i], f, 1)) return -1; return 0; }
-// A full page the session holds, under its key k: a page the cache has under it already takes its place
-// (KvCache::insert's writer), else it becomes the cache's.
-static void page_share(int s, int i, uint64_t k) {
-    const uint32_t g = held[s].page[i];
-    uint32_t *b = bucket_of(k), h = *b;
-    while (h && page[h - 1].key != k) h = page[h - 1].next;
-    if (h && h - 1 != g) { page[h - 1].ref++; page_put(s, i, h - 1); page_drop(g); }
-    else if (!h && !page[g].key) { page[g].key = k; page[g].next = *b; *b = g + 1; }
-}
-// A snapshot's pages for session s's first n tokens: their bytes (a file), or references (a cached state in memory,
-// Splash's KvCache: the blocks shared)
-int kv_pages_io(int s, int n, FILE *f, int write, int ref) {
-    const int np = q4_kv_pages(n), *tok = q4_tokens(s);
-    uint64_t k = 0;
-    if (!write) kv_drop(s);
-    if (write || !ref) need(s, write ? np * KPT : 0, np * KPT);
-    for (int i = 0; i < np; i++) {
-        if (!ref) { if (page_io(held[s].page[i], f, write)) return -1; continue; }
-        if (write && (i + 1) * KPT <= n) {
-            k ^= 1469598103934665603ull; // FNV-1a over the parent's key and the page's tokens
-            for (int t = 0; t < KPT; t++) k = (k ^ (uint32_t)tok[i * KPT + t]) * 1099511628211ull;
-            k += !k;
-            page_share(s, i, k);
-        }
-        uint32_t g = write ? held[s].page[i] : 0;
-        if (part_io(&g, 4, f, write) || g >= pages || !page[g].ref) return -1;
-        if (!write) page_put(s, i, g), held[s].n = i + 1;
-        page[g].ref++;
-    }
-    return 0;
+void kv_init(int nsess, size_t bytes) {
+    pool.part = page_part; pool.put = page_put;
+    pages_init(nsess, G.pool, bytes, 0);
+    for (int i = 0; i < 32; i++) ((float *)host(G.ropf))[i] = powf(rbase, -(float)i / 32); // RopeScaling rotaryInverseFrequencies
 }
 
 // Splash's parameters
@@ -179,7 +77,7 @@ static uint32_t splits(uint32_t rows, uint32_t hist) {
 static void attend(Layer *L, int r, int T, int listed) {
     const struct KvCommit *c = &kcv[r == natt - 1];
     const int n = c->n;
-    AttParams a = {.sequences = (uint32_t)n, .rows = (uint32_t)T, .trees = (uint32_t)decoding, .kv_pages = extent_pages, .kv_offset = (uint32_t)r * extent_pages * KPL};
+    AttParams a = {.sequences = (uint32_t)n, .rows = (uint32_t)T, .trees = (uint32_t)decoding, .kv_pages = pool.extent, .kv_offset = (uint32_t)r * pool.extent * KPL};
     uint32_t stage = 0;
     for (int l = 0; l < n; l++) {
         const uint32_t p = c->anchor[l], m = c->bound[l], cells = (m + 31) / 32 * 32, tiles = (m + 7) / 8;
@@ -243,10 +141,10 @@ static int index_prompt(Layer *L, int r, int T) {
     IndexParams q = {0};
     index_rows(L, G.qsp, T, sparse);
     for (int l = 0; l < c->n; l++) {
-        const int s = c->lane[l].s, n = c->lane[l].n, kept = q4_cap[l] - (q4_cap[l] && r == natt - 1);
+        const int s = c->lane[l].s, n = c->lane[l].n, kept = cap_at[l] - (cap_at[l] && r == natt - 1);
         const uint32_t p0 = c->anchor[l], count = (p0 + n) / 4 - p0 / 4;
         const uint64_t keys = G.qsp + (uint64_t)c->lane[l].first * 256, pending = kv_pend(s, r, 0);
-        q = (IndexParams){p0, (uint32_t)n, count, 0, 512, mask_words, mask_words * 32, (uint32_t)r * extent_pages * KPI, 1.0f};
+        q = (IndexParams){p0, (uint32_t)n, count, 0, 512, mask_words, mask_words * 32, (uint32_t)r * pool.extent * KPI, 1.0f};
         if (count) {
             block_records(rec, s, p0, count);
             SP("block_indexer_pool", GRID((int)count, 1, 1, 128), q, rec, keys, pending, ga(L->ixkn), G.ropf, at_session(G.kit, s));
@@ -272,7 +170,7 @@ static int index_decode(Layer *L, int r, int T) {
     const int n = c->n, cap = c->cap;
     const uint64_t keys = G.qsk + (uint64_t)r * QS * 256, pooled = G.qsb + (uint64_t)r * QS * 256, rec = ring_at(G.krec, KRECS * 16 * (size_t)natt) + (uint64_t)r * KRECS * 16;
     IndexTreeParams p = {.lanes = (uint32_t)n, .lane_records = 4, .top_blocks = 512, .mask_words = mask_words, .score_stride = mask_words * 32,
-                         .index_offset = (uint32_t)r * extent_pages * KPI, .rope_scale = 1.0f};
+                         .index_offset = (uint32_t)r * pool.extent * KPI, .rope_scale = 1.0f};
     uint32_t sparse = 0, hist = 0;
     for (int l = 0; l < n; l++) {
         const uint32_t a = c->anchor[l], end = (a + (uint32_t)cap) / 4;
@@ -313,8 +211,8 @@ void kv_commit(int g, uint64_t paths) {
         paths = ring_at(G.kpath, 64) + (uint64_t)g * 32;
         for (int l = 0; l < n; l++) ((uint32_t *)host(paths))[l] = (2u << c->keep[l]) - 1;
     }
-    CommitParams p = {extent_pages, (uint32_t)regions, {0}};
-    IndexCommitParams x = {(uint32_t)n, QS, extent_pages * KPI, 0, {0}};
+    CommitParams p = {pool.extent, (uint32_t)regions, {0}};
+    IndexCommitParams x = {(uint32_t)n, QS, pool.extent * KPI, 0, {0}};
     for (int l = 0; l < n; l++) p.committed[l] = x.first_position[l] = c->anchor[l];
     uint64_t b[9] = {[8] = paths}, i[28] = {G.qsk + (uint64_t)r0 * QS * 256, G.qsb + (uint64_t)r0 * QS * 256, paths, c->rows - ROWS_HDR + ROWS_LANE};
     EACH_LANE(b, n, at_session(g ? G.kmp : G.kpt, c->lane[l].s))
@@ -340,7 +238,7 @@ void kv_start(int g, int T) {
     for (int l = 0; l < nlane; l++) {
         const int at = ver.n ? ver.anchor[l] : r[2 * lane[l].first + 1];
         c->anchor[l] = (uint32_t)at; c->keep[l] = (uint32_t)lane[l].n - 1; c->bound[l] = (uint32_t)(decoding ? c->cap : lane[l].n);
-        need(lane[l].s, at, at + (int)c->bound[l]);
+        pages_need(lane[l].s, at, at + (int)c->bound[l]);
     }
     if (decoding && !image_rows(T, 0)) { // each lane's rows from its anchor, text alone
         struct { uint32_t lanes, rows; float scale; uint32_t anchors[MAXL]; } p = {(uint32_t)nlane, (uint32_t)T, 1.0f, {0}};

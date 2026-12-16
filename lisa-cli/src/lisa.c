@@ -25,7 +25,8 @@ static const char *usage =
     "  image   an image from a prompt, or a picture edited by one          lisa image -p 'A red fox'\n"
     "  models  the supported models in the Hugging Face cache, for -m\n"
     "\n"
-    "The first three load Qwen 4 35B-A3B (unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M) unless -m names another model.\n"
+    "The first three load Qwen 4 35B-A3B (unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M) unless -m names another model: Qwen 4 or\n"
+    "LFM3 1.7B (LiquidAI/LFM3-1.7B-GGUF:Q4_K_M).\n"
     "On a terminal, lisa alone lets you choose the command and the model.\n";
 
 #define IMAGE_MODEL "Qwen/Qwen-Image-2.1-Turbo" // the one lisa image runs
@@ -51,7 +52,18 @@ static void gguf_arch(const char *path, char *out, size_t cap) {
 
 typedef struct { char id[256], label[160], desc[160]; int ok; } Model;
 
-// GGUF models in the Hugging Face cache: one per quant directory of each repository's main snapshot.
+// The quant a GGUF file beside others is named for: its name after the repository's (LFM3-1.7B-Q4_K_M.gguf of
+// LFM3-1.7B-GGUF), or after the last dash.
+static void file_quant(const char *file, const char *repo, char *out, size_t cap) {
+    const char *base = strrchr(repo, '/') + 1, *dash = strrchr(file, '-');
+    size_t l = strlen(base);
+    if (l > 5 && !strcmp(base + l - 5, "-GGUF")) l -= 5;
+    const char *q = !strncmp(file, base, l) && file[l] == '-' ? file + l + 1 : dash ? dash + 1 : file;
+    snprintf(out, cap, "%.*s", (int)strcspn(q, "."), q);
+}
+static int supported(const char *arch) { return !strncmp(arch, "qwen4", 5) || !strcmp(arch, "lfm3"); }
+
+// GGUF models in the Hugging Face cache, of each repository's main snapshot: one per quant directory, or per file beside others.
 static int cached_models(Model *m, int max) {
     const char *home = getenv("HOME");
     char hub[1024];
@@ -75,26 +87,31 @@ static int cached_models(Model *m, int max) {
         ref[strcspn(ref, "\n")] = 0;
         snprintf(path, sizeof path, "%s/%s/snapshots/%s/*/*.gguf", hub, e->d_name, ref);
         glob_t g;
-        if (glob(path, 0, NULL, &g)) continue;
+        if (glob(path, 0, NULL, &g)) g.gl_pathc = 0;
+        const size_t dirs = g.gl_pathc; // the files in quant directories, then those beside each other
+        snprintf(path, sizeof path, "%s/%s/snapshots/%s/*.gguf", hub, e->d_name, ref);
+        glob(path, GLOB_APPEND, NULL, &g);
         for (size_t i = 0; i < g.gl_pathc && n < max; i++) {
             char *file = g.gl_pathv[i], *slash = strrchr(file, '/');
-            *slash = 0;
             Model *x = &m[n];
-            snprintf(x->id, sizeof x->id, "%s:%s", repo, strrchr(file, '/') + 1);
+            char quant[128];
+            *slash = 0;
+            if (i < dirs) snprintf(quant, sizeof quant, "%s", strrchr(file, '/') + 1); else file_quant(slash + 1, repo, quant, sizeof quant);
             *slash = '/';
+            snprintf(x->id, sizeof x->id, "%s:%s", repo, quant);
             int dup = 0;
             for (int k = 0; k < n; k++) dup |= !strcmp(m[k].id, x->id);
             if (dup) continue; // split parts of one quant
             // size: every file of the quant (split parts included)
             double gb = 0;
             char pat[2100];
-            snprintf(pat, sizeof pat, "%.*s/*.gguf", (int)(slash - file), file);
+            if (i < dirs) snprintf(pat, sizeof pat, "%.*s/*.gguf", (int)(slash - file), file); else snprintf(pat, sizeof pat, "%s", file);
             glob_t q;
             if (!glob(pat, 0, NULL, &q)) { for (size_t k = 0; k < q.gl_pathc; k++) { struct stat st; if (!stat(q.gl_pathv[k], &st)) gb += st.st_size / 1e9; } globfree(&q); }
             char arch[64];
             gguf_arch(file, arch, sizeof arch);
-            x->ok = !strncmp(arch, "qwen4", 5);
-            if (!x->ok) continue; // the engine runs Qwen 4 only
+            x->ok = supported(arch);
+            if (!x->ok) continue;
             snprintf(x->label, sizeof x->label, "%s", x->id);
             snprintf(x->desc, sizeof x->desc, "%.1f GB · %s", gb, arch);
             n++;

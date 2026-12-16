@@ -1,4 +1,4 @@
-// lisa-core: byte-level BPE tokenizer read from the GGUF metadata, with the Qwen pre-tokenizer.
+// lisa-core: byte-level BPE tokenizer read from the GGUF metadata, with the Qwen or the LFM pre-tokenizer.
 #pragma once
 #include <stdint.h>
 void tok_init(void);

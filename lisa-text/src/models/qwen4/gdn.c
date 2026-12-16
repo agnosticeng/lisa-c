@@ -121,9 +121,9 @@ static void decode(const Layer *L) {
     gpu_run(key("verify_gdn_fused_vh32_f32%s%s", wide ? "_sg16" : "", most > 8 ? "_r16" : ""), b, 25, &p, sizeof p, GRID(32, nlane, 1, wide ? 512 : 256));
 }
 // A prompt's layer (Splash's GDN::addPrefill) of lane l: the packed rows into G.goh, in runs split at the captured row
-// (q4_cap; 0: none), whose convolution rows and recurrent state go to the capture slot's cell.
+// (cap_at; 0: none), whose convolution rows and recurrent state go to the capture slot's cell.
 static void prompt(const Layer *L, int l) {
-    const int s = lane[l].s, T = lane[l].n, at = q4_cap[l], runs = 1 + (at > 0 && at < T);
+    const int s = lane[l].s, T = lane[l].n, at = cap_at[l], runs = 1 + (at > 0 && at < T);
     const uint64_t conv = (uint64_t)L->idx * GC_LAYER, rec = (uint64_t)nrec * GC_LAYER + (uint64_t)L->idx * GR_LAYER, rows = (uint64_t)lane[l].first;
     const uint64_t from = gdn_cell(s, 0), to = gdn_cell(s, 1), cap = G.cap + (uint64_t)l * capb, packed = G.qkvz + rows * 12544 * 2;
     // the prepared rows: q, k, v, the scan's output, the decay and beta (bf16 but the decay)

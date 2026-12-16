@@ -79,8 +79,12 @@ static int feed(int s, const char *text, int special) {
 }
 
 // Tool schemas, optionally with Python json.dumps spacing (", " and ": " outside strings).
-static void schemas(Buf *b, const char *s, int spaced) {
-    for (int str = 0; *s; s++) {
+static void schemas(Buf *b, const char *s, int spaced, int bare) {
+    static const char wrap[] = "{\"type\":\"function\",\"function\":";
+    for (int str = 0, start = 1, cut = 0; *s; s++) {
+        if (start && (cut = bare && !strncmp(s, wrap, sizeof wrap - 1))) s += sizeof wrap - 1;
+        start = *s == '\n';
+        if (cut && *s == '}' && (s[1] == '\n' || !s[1])) continue; // the wrapper's end
         bput(b, s, 1);
         if (str && *s == '\\' && s[1]) { bput(b, ++s, 1); continue; }
         if (*s == '"') str = !str;
@@ -108,14 +112,17 @@ void agent_init(const char *effort, const char *about, const char *schema, int s
     Buf p = {0};
     bputs(&p, chat->start);
     bputs(&p, chat->open[LISA_SYSTEM]);
+    const int one = !chat->effort; // no effort line starts the prompt: the instructions do, then the tools, in one message
+    if (one && ((base = lisa_session()) < 0 || feed(base, p.p, 1) || feed(base, about, 0))) die("system prompt: %s", lisa_error());
+    if (one) bfree(&p), p = (Buf){0};
     if (chat->effort && effort) bprintf(&p, chat->effort, effort);
     bputs(&p, chat->tools_intro);
-    schemas(&p, schema, chat->tools_spaced);
+    schemas(&p, schema, chat->tools_spaced, chat->tools_bare);
     bputs(&p, chat->tools_outro);
     bputs(&p, chat->close[LISA_SYSTEM]);
-    bputs(&p, chat->open[LISA_SYSTEM]);
+    if (!one) bputs(&p, chat->open[LISA_SYSTEM]);
     // the instructions are data: markup they name stays text
-    if ((base = lisa_session()) < 0 || feed(base, p.p, 1) || feed(base, about, 0) || feed(base, chat->close[LISA_SYSTEM], 1))
+    if (one ? feed(base, p.p, 1) : (base = lisa_session()) < 0 || feed(base, p.p, 1) || feed(base, about, 0) || feed(base, chat->close[LISA_SYSTEM], 1))
         die("system prompt: %s", lisa_error());
     bfree(&p);
 }

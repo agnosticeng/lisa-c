@@ -10,7 +10,7 @@ dextents dimension distance divide divisor do dot dr ds dst dy edge element elif
 execution_simdgroup execution_simdgroups exp exp2 extent extents fabs false fast fc fi first flags float float2 float4
 floor fm fma fn for format fp function_constant fv g0 g1 get_capacity get_destination_cooperative_tensor
 get_multidimensional_index get_right_input_cooperative_tensor gi gm group groups gs gv h0 h1 h2 h4 half half2 half4 hb
-hd hh hi host_name hs hv id idx if ifdef ifndef in include index indices infinity inline input inputs int int2 int8_t
+hd hh hi host_name hs hv id idx if ifdef ifndef in include index indices infinity inline input inputs int int2 int4 int8_t
 integral_constant is_function_constant_defined is_same is_same_v is_valid_element it item iv j2 k0 k2 kernel kh kp kr
 ks kt kv l0 l1 l2 layout lb left lg li ln lo load local location log log2 long lp lq lr ls lv m0 m1 ma mask math_mode
 matmul2d matmul2d_descriptor max maximum mb mc md mem_device mem_flags mem_none mem_threadgroup memory
@@ -49,6 +49,9 @@ dense_attention_72 dense_linear_m64n64s8 dense_linear_m64n64s8_gelu_tanh dense_l
 dense_linear_m64n64s8_residual dense_linear_m64n64s4 dense_linear_m64n64s4_gelu_tanh dense_linear_m64n64s4_gelu_erf
 dense_linear_m64n64s4_residual dense_linear_m64n128s4 dense_linear_m64n128s4_gelu_tanh dense_linear_m64n128s4_gelu_erf
 dense_linear_m64n128s4_residual image_rows norm_layer vision_patchify vision_prepare_positions vision_qkv_prepare
+packed_float4
+# LFM3's:
+l3_conv l3_embed l3_heads l3_join l3_merge l3_prompt l3_shift l3_step l3_swiglu l3_turns l3_window
 # lisa-image's kernels:
 im_add im_attention im_average im_border im_conv im_copy_rows im_gate_add im_heads im_norm im_pixel_norm im_shortcut im_swiglu im_to_f32
 im_upsample

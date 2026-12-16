@@ -121,10 +121,10 @@ static int content(Slot *x, int *n, int **t, const J *m, const char **err) {
     return bad;
 }
 
-static void tool_call_xml(Buf *b, const J *call) {
+static void tool_call_xml(Buf *b, const J *call, int first) {
     J *f = jget(call, "function");
     const char *name = jstr(f, "name"), *args = jstr(f, "arguments");
-    bprintf(b, "%s\n<function=%s>\n", chat->tool_open, name ? name : "");
+    bprintf(b, "%s%s\n<function=%s>\n", first || !chat->tool_between ? "" : chat->tool_between, chat->tool_open, name ? name : "");
     const char *p = args ? args : "{}";
     J *a = jparse(&p, 0);
     for (J *k = a && a->t == JOBJ ? a->kid : NULL; k; k = k->next) {
@@ -176,16 +176,19 @@ int *render_prompt(Slot *x, int *n, int *think, int *prefill, int *head, int *ge
     if (*prefill) *think = 0;
     if (has_sys || has_tools || (chat->effort && effort)) {
         add(n, &t, chat->open[LISA_SYSTEM], 1);
+        const int opened = *n;
         if (chat->effort && effort) { Buf e = {0}; bprintf(&e, chat->effort, effort); add(n, &t, e.p, 1); bfree(&e); }
         if (has_sys) {
             if (content(x, n, &t, m, err)) { free(t); return NULL; }
             m = m->next;
         }
         if (has_tools) {
-            add(n, &t, chat->tools_intro, 1);
+            add(n, &t, chat->tools_intro + (*n == opened ? strspn(chat->tools_intro, "\n") : 0), 1);
             Buf s = {0};
             for (J *k = tools->kid; k; k = k->next) {
-                if (chat->tools_spaced) spaced(&s, k->raw, k->rawn); else bput(&s, k->raw, k->rawn);
+                const J *f = chat->tools_bare ? jget(k, "function") : NULL;
+                if (!f) f = k;
+                if (chat->tools_spaced) spaced(&s, f->raw, f->rawn); else bput(&s, f->raw, f->rawn);
                 bputs(&s, "\n");
             }
             add(n, &t, s.p, 0);
@@ -204,7 +207,7 @@ int *render_prompt(Slot *x, int *n, int *think, int *prefill, int *head, int *ge
             if (*prefill && m == last) break; // left open: the reply continues it
             J *calls = jget(m, "tool_calls");
             for (J *k = calls && calls->t == JARR ? calls->kid : NULL; k; k = k->next) {
-                Buf x = {0}; tool_call_xml(&x, k); add(n, &t, x.p, 1); bfree(&x);
+                Buf x = {0}; tool_call_xml(&x, k, k == calls->kid); add(n, &t, x.p, 1); bfree(&x);
             }
             add(n, &t, eog_text, 1);
             add(n, &t, chat->close[LISA_ASSISTANT], 1);

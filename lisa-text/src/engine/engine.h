@@ -4,7 +4,7 @@
 #include "../models/qwen4/qwen4.h"
 
 // sessions, MTP drafts per verify, most sessions in one decode forward (the kernels' lanes), most rows in one
-enum { MAXS = 64, DEPTH = 3, LANES = 8, VROWS = Q4_VROWS };
+enum { MAXS = GSES, DEPTH = 3, LANES = 8, VROWS = Q4_VROWS };
 // A session. live: taken (lisa_session); fresh: its state is cleared at its first forward. draft: tokens[len + 1] and its
 // q4_hm row hold a draft; acc, tries: decayed counts of draft index i accepted given every earlier index was. exact: its
 // client picks (lisa_exact); until: no turn end at a position below it; upto: the length its client stops at; smp: its

@@ -2,22 +2,15 @@
 #include "model.h"
 
 // The head on T rows of a residual, over the first nv tokens: the final mix, the output projection 64 rows at a time,
-// the picks. The target's follow their sessions' samplers, the drafts' (nv below NV) are greedy. out 3: into q4_picks;
+// the picks. The target's follow their sessions' samplers, the drafts' (nv below NV) are greedy. out 3: into head_picks;
 // else a pick goes after its row (row0 + t) in its session.
 static int children; // a DFlash2 verify: its rows' children are rejection-tested (pick's p3)
 static void head(uint64_t res, const Ten *n, const Ten *d, const Ten *u, int T, int out, int row0, int nv) {
-    const uint64_t to = out == 3 ? G.vout : G.tok;
-    const int after = out != 3;
     Ten w = *W.tout; w.ne[1] = nv;
     mix(res, n, d, u, T, 1);
     for (int r = 0; r < T; r += 64) proj('f', &w, T - r < 64 ? T - r : 64, G.mixb + (uint64_t)r * D * 2, G.lg + (uint64_t)r * NV * 4, 0, NV, 0);
-    int greedy = T <= QS;
-    for (int s = 0; s < GSES; s++) greedy &= ((const float *)host(G.smp))[s * 8] <= 0;
-    if (nv < NV) RUN("argmax", T, 1, 1024, .p = {G.lg, to}, .i = {nv, after, row0, NV});
-    else if (greedy) { // the pick sharded over the GPU, as Splash's greedy lanes
-        RUN("pickg", 16, T, 256, .p = {G.lg, 0, G.smp, G.pkv, G.pki}, .i = {nv, 0, row0, NV, Q4_EOS, Q4_EOT});
-        RUN("pickr", T, 1, 32, .p = {0, to, G.smp, G.pkv, G.pki}, .i = {nv, after, row0, NV});
-    } else RUN("pick", T, 1, 1024, .p = {G.lg, to, G.smp, !after && children ? G.ttr + MAXL * TTR_L * 4 : 0}, .i = {nv, after, row0, NV, Q4_EOS, Q4_EOT});
+    if (nv < NV) RUN("argmax", T, 1, 1024, .p = {G.lg, out == 3 ? G.vout : G.tok}, .i = {nv, out != 3, row0, NV});
+    else head_pick_rows(T, out, row0, children ? G.ttr + MAXL * TTR_L * 4 : 0);
 }
 #define RESIDUAL(res, row) ((res) + (uint64_t)(row) * 4 * D * 4)
 static void embed(int T, uint64_t to) {
@@ -74,15 +67,10 @@ void q4_hcopy(int T, int mode, uint64_t x, uint64_t y, const int *ids) {
     if (ids) memcpy(host(b), ids, sizeof(int) * T);
     RUN("hcopy", T, 1, 256, .p = {x, y, b}, .i = {mode});
 }
-void q4_sampler(int s, float temp, int top_k, float top_p, float min_p, uint64_t seed, int until) {
-    const struct { float temp; int top_k; float top_p, min_p; uint32_t seed[2]; int until, zero; } p = {temp, top_k, top_p, min_p, {(uint32_t)seed, (uint32_t)(seed >> 32)}, until, 0};
-    memcpy((char *)host(G.smp) + s * sizeof p, &p, sizeof p);
-}
-void q4_pick(int s, int p, int row) {
-    rows_seq(1, s, p - 1);
-    RUN("pick", 1, 1, 1024, .p = {G.lg + (uint64_t)row * NV * 4, G.tok, G.smp}, .i = {NV, 1, 0, NV, Q4_EOS, Q4_EOT});
-}
-int *q4_picks(void) { return host(G.vout); }
-float *q4_logits(int row) { return (float *)host(G.lg) + (size_t)row * NV; }
-int *q4_tokens(int s) { return host(at_session(G.tok, s)); }
-int q4_vocab(void) { return NV; }
+
+const Model qwen4 = {
+    .arch = "qwen4exp", .id = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M", .chat = &q4_chat, .eos = Q4_EOS, .eot = Q4_EOT, .mtp = 1,
+    .load = q4_load, .clear = q4_clear, .copy = q4_copy, .forward = q4_forward, .hold = q4_hold, .unhold = q4_unhold,
+    .stash = q4_stash, .unstash = q4_unstash, .state_free = q4_state_free, .state_bytes = q4_state_bytes, .state_save = q4_state_save, .identity = q4_identity,
+    .image = q4_image, .image_free = q4_image_free, .images_known = q4_images_known, .images_scan = images_scan, .images_encode = q4_images_encode,
+};

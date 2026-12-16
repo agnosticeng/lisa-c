@@ -22,7 +22,7 @@ static void gather(void *ctx, size_t part) { // 64 rows
     const uint8_t *table = data(W.ptab);
     for (int t = (int)part * 64; t < j->T && t < (int)part * 64 + 64; t++) {
         const int pos = rt[2 * t + 1], depth = tree ? (int)(node[2 * t + 1] >> 16) : 0, base = pos - depth;
-        const int *tok = q4_tokens(rt[2 * t]);
+        const int *tok = sess_tokens(rt[2 * t]);
         const uint8_t *path = head + ROWS_ANC + t * 16;
         uint64_t ctxt[3];
         for (int k = 0, cut = 0; k < 3; k++) { // the token and the two before it, none past a turn's end
@@ -55,6 +55,6 @@ void ple(int T) {
     const struct { uint32_t rows, hidden, streams, taps, dilation, write_history, tree, sequences, fold_rows; } p = {T, D, 4, 4, 3, 0, 0, 0, 0};
     SP("ngram_embedding_gate", GRID(T, 1, 1, 256), p, G.pkey, G.pval, G.res, ga(W.pnk), ga(W.pnq), ga(W.pnc), G.pg, G.pn);
     A a = {.p = {G.pn, G.pg, ga(W.pcw), G.ph, G.res, q4_verifying && !q4_tree ? G.psnap : 0, G.cap + gcell}, .i = {T, [9] = (int)(capb / 4)}};
-    for (int k = 0; k < nlane && !q4_verifying; k++) if (q4_cap[k]) a.i[1 + k] = lane[k].first + q4_cap[k]; // each lane's captured row
+    for (int k = 0; k < nlane && !q4_verifying; k++) if (cap_at[k]) a.i[1 + k] = lane[k].first + cap_at[k]; // each lane's captured row
     run("ple_conv", a, GRID(32, 1, 1, 256));
 }

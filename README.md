@@ -15,7 +15,7 @@ make test            # the tests of lisa-cli, lisa-code, lisa-serve (stub engine
 
 | Project | What it is |
 | --- | --- |
-| [lisa-text](lisa-text) | The text engine: Qwen 4 (`qwen4exp` GGUF) on Metal, MTP or DFlash2 speculative decoding, QSA long context, several sessions decoded together; `lisa run`. |
+| [lisa-text](lisa-text) | The text engine: Qwen 4 (`qwen4exp` GGUF) on Metal, MTP or DFlash2 speculative decoding, QSA long context; LFM3 1.7B (`lfm3` GGUF); several sessions decoded together; `lisa run`. |
 | [lisa-core](lisa-core) | What the two engines share: the GPU backend, the Metal kernels both use, weight files, the tokenizer, pictures |
 | [lisa-code](lisa-code) | A terminal coding agent that works in place and compacts long conversations; `lisa code` |
 | [lisa-serve](lisa-serve) | An OpenAI-compatible HTTP server with tool calls, streaming and a prompt cache; `lisa serve` |

@@ -12,30 +12,30 @@ static void drop_captures(void) {
 // pick waits after its tokens, and after it, without a DFlash2 draft, the MTP block's draft: the block reads every row
 // too. No wait at the end: the GPU runs the queue in order, and every step or append starts with a sync.
 static int run_prompts(int n, const LisaPrompt *p) {
-    static int rs[Q4_ROWS], rp[Q4_ROWS];
+    static int rs[PROWS], rp[PROWS];
     for (int k = 0; k < n; k++)
-        if (S[p[k].s].len + p[k].n + DEPTH + 4 > q4_ctx) return fail("context full (%d + %d of %d tokens)", S[p[k].s].len, p[k].n, q4_ctx);
+        if (S[p[k].s].len + p[k].n + DEPTH + 4 > sess_ctx) return fail("context full (%d + %d of %d tokens)", S[p[k].s].len, p[k].n, sess_ctx);
     for (int k = 0; k < n; k++)
-        if (!q4_images_known(p[k].s, S[p[k].s].len, p[k].tok, p[k].n)) return fail("session %d's prompt holds an image lisa_image did not make", p[k].s);
+        if (model->image && !model->images_known(p[k].s, S[p[k].s].len, p[k].tok, p[k].n)) return fail("session %d's prompt holds an image lisa_image did not make", p[k].s);
     settle(); // the GPU may still be writing these sessions' drafts
     lg_none();
     for (int k = 0; k < n; k++) {
         const int s = p[k].s;
         chances_reset(s); unfresh(s); sampler(s);
-        memcpy(q4_tokens(s) + S[s].len, p[k].tok, sizeof(int) * (size_t)p[k].n);
-        images_scan(s, S[s].len + p[k].n);
+        memcpy(sess_tokens(s) + S[s].len, p[k].tok, sizeof(int) * (size_t)p[k].n);
+        if (model->image) model->images_scan(s, S[s].len + p[k].n);
     }
     const int s0 = p->s, keep = S[s0].exact; // an exact session keeps the target's logits: the MTP head would overwrite them
-    for (int at = 0, last = 0, prev = -1; !last; at += Q4_ROWS) {
+    for (int at = 0, last = 0, prev = -1; !last; at += PROWS) {
         int T = 0;
-        for (int k = 0; k < n; k++) for (int t = at; t < p[k].n && T < Q4_ROWS; t++) rs[T] = p[k].s, rp[T++] = S[p[k].s].len + t;
+        for (int k = 0; k < n; k++) for (int t = at; t < p[k].n && T < PROWS; t++) rs[T] = p[k].s, rp[T++] = S[p[k].s].len + t;
         last = n > 1 || at + T == p->n;
-        for (int k = 0; k < n; k++) q4_cap[k] = p[k].at;
-        for (int k = 0; k < n; k++) // the MTP block reads a row ahead
-            if (!q4_images_encode(p[k].s, S[p[k].s].len + at, S[p[k].s].len + (n > 1 ? p[k].n : at + T + 1), !k)) k = -1;
+        for (int k = 0; k < n; k++) cap_at[k] = p[k].at;
+        for (int k = 0; k < n && model->image; k++) // the MTP block reads a row ahead
+            if (!model->images_encode(p[k].s, S[p[k].s].len + at, S[p[k].s].len + (n > 1 ? p[k].n : at + T + 1), !k)) k = -1;
         gpu_begin();
-        rows(T, rs, rp); q4_forward(T, last);
-        memset(q4_cap, 0, sizeof q4_cap);
+        rows(T, rs, rp); model->forward(T, last);
+        memset(cap_at, 0, sizeof cap_at);
         if (q4_dflash) { // the draft's context, the prompt's last Q4_DRING rows, cut where a ring is captured
             int from = n == 1 && p->n - Q4_DRING > at ? p->n - Q4_DRING - at : 0;
             for (int k = 0, first = 0; k < n; first += p[k++].n) {
@@ -46,8 +46,8 @@ static int run_prompts(int n, const LisaPrompt *p) {
             q4_commit(T, from);
         } else {
             if (p->at) caps[0].s = s0, caps[0].len = S[s0].len + p->at;
-            rows_seq(T, s0, S[s0].len + at + 1); q4_mtp(T, q4_h(0, 0), last && !keep);
-            if (last && !keep) { const int r = T - 1; rows_seq(1, s0, 0); q4_hcopy(1, 1, q4_h(1, 0), q4_hm(), &r); }
+            if (model->mtp) rows_seq(T, s0, S[s0].len + at + 1), q4_mtp(T, q4_h(0, 0), last && !keep);
+            if (model->mtp && last && !keep) { const int r = T - 1; rows_seq(1, s0, 0); q4_hcopy(1, 1, q4_h(1, 0), q4_hm(), &r); }
         }
         lg_ticket = gpu_submit();
         if (prev >= 0) gpu_wait(prev);
@@ -55,7 +55,7 @@ static int run_prompts(int n, const LisaPrompt *p) {
     }
     for (int k = 0; k < n; k++) {
         struct Session *s = &S[p[k].s];
-        s->len += p[k].n; s->gpick = 1; s->draft = !s->exact && !q4_dflash;
+        s->len += p[k].n; s->gpick = 1; s->draft = model->mtp && !s->exact && !q4_dflash;
         s->lg = n == 1 && !s->draft ? 0 : -1; // the head ran on the last row alone
     }
     return 0;
@@ -74,9 +74,9 @@ int lisa_take_capture(int s, void **data, size_t *bytes) {
     return fail("no capture pending for session %d", s);
 }
 // A state is captured inside the forward, as Splash's prefill captures a replay point, a head or a checkpoint inside its
-// chunk, where the forward is one of a prompt's (more than Q4_VROWS rows, at most Q4_ROWS), at least 3 rows in, its
+// chunk, where the forward is one of a prompt's (more than Q4_VROWS rows, at most PROWS), at least 3 rows in, its
 // position a whole block of the indexer. Otherwise lisa_append_at takes two appends with the state kept between them.
-static int inside(int s, int n, int at) { return n > Q4_VROWS && n <= Q4_ROWS && at >= 3 && (S[s].len + at) % 4 == 0; }
+static int inside(int s, int n, int at) { return n > Q4_VROWS && n <= PROWS && at >= 3 && (S[s].len + at) % 4 == 0; }
 int lisa_append_at(int s, const int *tok, int n, int at, void **data, size_t *bytes) {
     if (data) *data = NULL, *bytes = 0;
     drop_captures(); // an untaken capture is gone
@@ -91,13 +91,13 @@ int lisa_append_at(int s, const int *tok, int n, int at, void **data, size_t *by
 }
 int lisa_joins(int s, int n, int at) {
     const int len = S[s].len;
-    return q4_dflash && !S[s].exact && S[s].until <= len + n && n > Q4_VROWS && n <= Q4_ROWS && len + n <= 2048 && (!at || inside(s, n, at));
+    return q4_dflash && !S[s].exact && S[s].until <= len + n && n > Q4_VROWS && n <= PROWS && len + n <= 2048 && (!at || inside(s, n, at));
 }
 int lisa_append_joined(int n, const LisaPrompt *p) {
     int T = 0;
     if (n < 1 || n > LANES) return fail("%d prompts in one forward (%d at most)", n, LANES);
     for (int k = 0; k < n; k++) {
-        if (!lisa_joins(p[k].s, p[k].n, p[k].at) || p[k].at < 0 || p[k].at >= p[k].n || (T += p[k].n) > Q4_ROWS) return fail("session %d's prompt does not join others", p[k].s);
+        if (!lisa_joins(p[k].s, p[k].n, p[k].at) || p[k].at < 0 || p[k].at >= p[k].n || (T += p[k].n) > PROWS) return fail("session %d's prompt does not join others", p[k].s);
         for (int i = 0; i < k; i++) if (p[i].s == p[k].s) return fail("session %d twice in one forward", p[k].s);
     }
     drop_captures();

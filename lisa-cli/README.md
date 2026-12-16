@@ -13,7 +13,7 @@ lisa models                # the supported models in the Hugging Face cache, as 
 ```
 
 `lisa` alone on a terminal shows three pickers (↑↓, j/k or a digit, Enter; Esc quits): the command; a model, from
-the GGUF quants of the Hugging Face cache (`~/.cache/huggingface/hub`) whose architecture the engine runs (Qwen 4),
+the GGUF quants of the Hugging Face cache (`~/.cache/huggingface/hub`) whose architecture the engine runs (Qwen 4, LFM3),
 the default `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` first. It then runs the
 command as if it had been typed with `-m` (and `-c` for `run`). For `image` it asks for the size, then the prompt.
 

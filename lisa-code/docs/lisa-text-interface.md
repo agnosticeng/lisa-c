@@ -37,28 +37,31 @@ truncate or rollback in the interface.
 ## The chat format comes from lisa-text
 
 lisa-code knows no model. Everything model-specific comes from `lisa_info()`, a `lisa_chat` that
-each model in lisa-text fills (for Qwen 4 in `src/models/qwen4`, from its GGUF chat template). It is
+each model in lisa-text fills (in `src/models/qwen4` and `src/models/lfm3`, from each one's chat template). It is
 data, not code: no Jinja on either side.
 
-| Field | Qwen 4 |
+| Field | Qwen 4 (LFM3 where it differs) |
 | --- | --- |
 | `name`, `ctx_max` | display name, longest context |
-| `start` | `""` (no BOS text) |
+| `start` | `""` (no BOS text); LFM3: `<\|startoftext\|>` |
 | `open[role]`, `close[role]` for system, user, assistant, tool | `<|im_start|>user\n` ... `<|im_end|>\n`; the assistant close is `\n` (after the `<|im_end|>` token the model wrote); the tool close is `\n<|im_end|>\n` |
 | `think_open`, `think_close` | `<think>`, `</think>` |
-| `efforts` (default first), `effort` | `high`, `xhigh`, `low`, `off`; `Reasoning effort is set to %s.` |
+| `efforts` (default first), `effort` | `high`, `xhigh`, `low`, `off`; `Reasoning effort is set to %s.`; LFM3: `on`, `off`; no line |
 | `image_open`, `image_close` | `<|vision_start|>`, `<|vision_end|>`, around an image's tokens (`lisa_image`); NULL for a model that reads no images |
 | `tools_intro`, `tools_outro`, `tools_spaced` | the text around the `<tools>` block in the template; schemas with `json.dumps` spacing |
+| `tools_bare` | 0; LFM3: 1, a schema is the function alone, without `{"type": "function", ...}` around it |
 | `tool_style`, `tool_open`, `tool_close` | `LISA_TOOLS_XML`, `<tool_call>`, `</tool_call>` |
+| `tool_between` | NULL: nothing between two calls of one turn; LFM3: an empty line |
 | `sampler` | the model's recommended sampling |
 
 lisa-code writes a conversation as: `start`, then `open[system]`, the effort line, `tools_intro`,
 the schemas, `tools_outro`, `close[system]`, then its own instructions as a second system message,
-then the messages. A reply opens with `open[assistant]` and `think_open` (plus `think_close` when the
+then the messages. A model without an `effort` line (LFM3) has one system message instead: lisa-code's
+instructions, then `tools_intro`, the schemas and `tools_outro`. A reply opens with `open[assistant]` and `think_open` (plus `think_close` when the
 effort is `off`).
 
 The one part that is not plain text is the tool-call syntax, so `tool_style` names it and lisa-code
-has one parser per style. `LISA_TOOLS_XML` is Qwen 4's. A model with another syntax (JSON in
+has one parser per style. `LISA_TOOLS_XML` is Qwen 4's and LFM3's. A model with another syntax (JSON in
 `<tool_call>`, for example) gets a new value and a parser of about 40 lines in lisa-code. A model
 that reuses a known syntax needs nothing in lisa-code. `src/stub.c` shows the Qwen 4 values.
 

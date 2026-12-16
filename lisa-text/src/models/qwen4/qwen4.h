@@ -1,65 +1,22 @@
 // lisa-text: Qwen 4 (GGUF qwen4exp): 40 blocks of gated delta rule and gated attention over four hyper-connection
 // streams, 256 routed experts plus a shared one, PLE n-gram embeddings, an MTP block (blk.40) and QSA sparse attention.
 #pragma once
-#include "../../../../lisa-core/src/core/ops.h"
-#include "../../../include/lisa.h"
+#include "../models.h"
 
-enum { Q4_EOS = 248044, Q4_EOT = 248046, Q4_IMAGE = 248056, Q4_ROWS = LISA_PROMPT_ROWS }; // turn ends; what the PLE reads at an image's rows; most rows in one forward
-extern int q4_ctx;       // tokens per session
+enum { Q4_EOS = 248044, Q4_EOT = 248046, Q4_IMAGE = 248056, Q4_ROWS = PROWS }; // turn ends; what the PLE reads at an image's rows; most rows in one forward
 extern int q4_dflash;    // a DFlash2 draft is loaded: every target forward captures the hidden rows it reads
 enum { Q4_DBLOCK = 8, Q4_DRING = 2048 }; // a DFlash2 block's rows (the anchor and 7 proposals), the context positions it reads
 // The rows of a decode forward at most, a verify tree's (more rows run the prompt path); of a DFlash2 cycle's verify
 // step, 8 lanes' (Splash's stepRows)
-enum { Q4_VROWS = 16, Q4_SROWS = 128 };
+enum { Q4_VROWS = DROWS, Q4_SROWS = 128 };
 // The tokens the draft proposes from (Splash's subsets): those below Q4_DNARROW (every Latin-script and code token) or,
 // wide, below Q4_DWIDE (CJK too), and the special ones from Q4_DSPECIAL on.
 enum { Q4_DNARROW = 95744, Q4_DWIDE = 148288, Q4_DSPECIAL = 248000 };
-// Map the model and allocate nsess sessions of ctx tokens (0: 131072, or fewer if the RAM budget allows less). draft:
-// a DFlash2 draft checkpoint (a .safetensors path, its directory or a Hugging Face cache id org/name), or NULL.
-void q4_load(const char *model, int nsess, int ctx, const char *draft);
-int *q4_tokens(int s);   // host view of session s's tokens
-void q4_clear(int s);    // empty session s's recurrent state
-// Session s's state for its first n tokens to f as a cached state, its pages and recurrent states by reference, or the one
-// captured in slot cap - 1 (cap 0: none); and from f, such a state (ref) or a file's, their bytes in place of the
-// references. -1 on a short read or write. The GPU must be idle.
-int q4_stash(int s, int cap, int n, FILE *f);
-int q4_unstash(int s, int n, FILE *f, int ref);
-// Splash's capture of a state inside a prompt forward: q4_cap[k] > 0 makes the next prompt forward (more than Q4_VROWS
-// rows) keep, in slot k, its k-th session's recurrent, conv and PLE states after that session's row q4_cap[k] - 1;
-// q4_cap_ring keeps the draft ring between the commits of the rows before and after it.
-extern int q4_cap[8];
-// A step encoded ahead and held (gpu_hold): q4_hold before encoding it, q4_unhold if it is dropped (the GDN cells,
-// tape slots and pending paths its encoding moved to go back).
-void q4_hold(void);
-void q4_unhold(void);
+// The model's functions (models.h) are qwen4.c's, load.c's, snapshot.c's and vision.c's. Besides a session's recurrent,
+// conv and PLE states, a capture (cap_at) keeps the draft ring, between the commits of the rows before and after its row:
 void q4_cap_ring(int s, int k);
-// A cached state's pages: their count for n tokens, their release, their bytes as a snapshot file holds them; the pool's budget past the
-// sessions and the cache's reclaim
-int q4_kv_pages(int n);
-void q4_pages_free(const uint32_t *ids, int np);
-int q4_pages_save(const uint32_t *ids, int np, FILE *f);
-void q4_cache_pages(size_t bytes, int (*reclaim)(void));
-// A cached state's recurrent states in a GPU slot (its last word): release, bytes, their bytes as a file holds them
-void q4_state_free(int i);
-size_t q4_state_bytes(void);
-int q4_state_save(int i, FILE *f);
-void q4_copy(int d, int s, int n); // session s's state for its first n tokens into session d (the GPU must be idle)
-const char *q4_identity(void); // the model, its file sizes and the cache format: a snapshot restores only into the same
-// These encode into the open submission, on the rows of the current row table (see rows, rows_seq in ops.h).
-// out: 0 no logits, 1 the last row's pick after it in its session, 2 every row's pick after it in its session,
-// 3 every row's pick into q4_picks.
-void q4_forward(int T, int out);
-void q4_verify(int T); // a forward that keeps its per-row recurrent states, for q4_restore; every row's pick into q4_picks
-// Images (vision.c). q4_image: lisa_image, -1 with *err set when the picture cannot be read. Before a prompt of n tokens
-// after session s's len: whether every image it reaches is known (q4_images_known); then, its tokens in place, its images
-// found (images_scan) and, before a forward of the rows [from, to), those encoded, its first session's
-// with `first` (q4_images_encode; 0: what it encoded for the forward is gone, begin again).
-int q4_image(const void *data, size_t bytes, int *tok, const char **err);
-void q4_image_free(const int *tok);
-int q4_images_known(int s, int len, const int *tok, int n);
-void images_scan(int s, int end);
-int q4_images_encode(int s, int from, int to, int first);
-// MTP block: row j pairs its token with h row j, the residual of the position before (q4_h). out as above (0 to 2).
+void q4_verify(int T); // a forward that keeps its per-row recurrent states, for q4_restore; every row's pick into head_picks
+// MTP block: row j pairs its token with h row j, the residual of the position before (q4_h). out as Model.forward's (0 to 2).
 void q4_mtp(int T, uint64_t h, int out);
 void q4_mtp_head(int T, uint64_t res); // the MTP head on T residual rows: each row's pick after it in its session
 // DFlash2 (with a draft loaded). q4_commit: rows r0 .. T - 1 of the current row table, which the last q4_forward ran,
@@ -107,15 +64,8 @@ void q4_hcopy(int T, int mode, uint64_t x, uint64_t y, const int *ids);
 uint64_t q4_rowbuf(int k); // two scratch buffers of 8 residual rows
 uint64_t q4_hm(void);      // session 0's saved MTP residual row (session s: + s * sess_stride)
 uint64_t q4_h(int mtp, int row); // residual row of the last target forward (mtp 0) or MTP pass (mtp 1)
-int *q4_picks(void);
-void q4_pick(int s, int p, int row); // session s's pick at position p again, from row `row` of the last head's logits
-// Session s's sampler, which the target head's picks follow (temperature 0: greedy); no turn end before position until.
-void q4_sampler(int s, float temp, int top_k, float top_p, float min_p, uint64_t seed, int until);
-float *q4_logits(int row); // host view of a row of the last head's logits (Q4_VROWS rows)
-int q4_vocab(void);
 void q4_restore(int s, int row); // session s's recurrent state back to the one after verify row `row`
 // Splash's commit of the last verify forward's kept paths (each lane's rows to the one q4_restore kept, else all)
 // into its sessions' KV pages and indexer keys; a forward of final rows commits by itself.
 void q4_kv_commit(void);
 extern int q4_spec; // set around MTP forwards of draft rows, which no commit keeps
-extern const lisa_chat q4_chat;  // how Qwen 4 writes a conversation

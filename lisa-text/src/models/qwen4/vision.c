@@ -179,7 +179,7 @@ static struct { Span *v; int n, upto, len; } seen[GSES];
 static int any; // a session has had one
 void images_clear(int s) { seen[s].n = seen[s].upto = seen[s].len = 0; }
 void images_scan(int s, int end) {
-    const int *tok = q4_tokens(s);
+    const int *tok = sess_tokens(s);
     seen[s].len = end;
     for (int at = seen[s].upto; at < end; at++) {
         if (tok[at] >= 0) continue;
@@ -208,7 +208,7 @@ int q4_images_known(int s, int len, const int *tok, int n) {
     int at = 0;
     if (any && len && seen[s].n) { // the session may end inside one
         const Span *v = &seen[s].v[seen[s].n - 1];
-        if (v->end > len && image_find(q4_tokens(s) + v->at, len - v->at) < 0) return 0;
+        if (v->end > len && image_find(sess_tokens(s) + v->at, len - v->at) < 0) return 0;
         if (v->end > len) at = v->end - len;
     }
     for (; at < n; at++) {
@@ -221,7 +221,7 @@ int q4_images_known(int s, int len, const int *tok, int n) {
 }
 #define EACH_IMAGE(s, from, to, v) for (const Span *v = seen[s].v; v < seen[s].v + seen[s].n; v++) if (v->at < (to) && v->end > (from))
 static Image *image_of(int s, const Span *v) {
-    const int i = image_find(q4_tokens(s) + v->at, seen[s].len - v->at);
+    const int i = image_find(sess_tokens(s) + v->at, seen[s].len - v->at);
     if (i < 0) fatal("an image of session %d is gone", s);
     return &image[i];
 }

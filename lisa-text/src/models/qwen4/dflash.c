@@ -152,4 +152,4 @@ void q4_dfinish(void) {
 const int *q4_dcycle_out(int lane) { return (const int *)host(G.tres) + lane * TRES_L; }
 const int *q4_dcycle_rows(int lane) { return (const int *)host(G.tid) + lane * 16; }
 const int *q4_dcycle_labels(int lane) { return (const int *)host(G.tlab) + lane * TLAB_L; }
-void q4_dforce(const int *ids, int n) { forced = n < q4_ctx ? n : q4_ctx; memcpy(host(G.tforce), ids, sizeof(int) * forced); }
+void q4_dforce(const int *ids, int n) { forced = n < sess_ctx ? n : sess_ctx; memcpy(host(G.tforce), ids, sizeof(int) * forced); }
