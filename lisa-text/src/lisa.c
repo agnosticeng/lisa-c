@@ -15,6 +15,11 @@ int sess_ctx, cap_at[8];
 static char err[256];
 
 int fail(const char *f, ...) { va_list v; va_start(v, f); vsnprintf(err, sizeof err, f, v); va_end(v); return -1; }
+#if TARGET_OS_IPHONE
+static char death[256];
+int dead(void) { return *death ? fail("%s", death), 1 : 0; }
+void died(void) { snprintf(death, sizeof death, "%s", fatal_msg); dead(); }
+#endif
 static int valid(int s) { return s >= 0 && s < ns; }
 int session_ok(int s) { return (valid(s) && S[s].live) || (fail("no session %d", s), 0); }
 void drop(void) { if (nx.on) { gpu_release(0); if (model->unhold) model->unhold(); nx.on = 0; } } // a held step that never runs leaves the states as they were
@@ -49,6 +54,7 @@ const int *lisa_tokens(int s, int *n) { *n = S[s].len; return sess_tokens(s); }
 
 // The whole session block: tokens, recurrent states, PLE history, QSA keys, key/value caches.
 int lisa_fork(int s) {
+    ENTRY(-1)
     int d = lisa_session();
     if (d < 0) return -1;
     settle(); // the GPU may still be writing the source's draft
@@ -118,8 +124,9 @@ static const Model *model_of(void) {
 }
 int lisa_load(const lisa_config *c) {
     checks_read();
-    static int loaded;
+    static int loaded, begun;
     if (loaded) return fail("a model is already loaded");
+    if (begun) return fail("the last load failed half way: start the program again");
     ns = c->sessions > 0 ? c->sessions : 1;
     if (ns > MAXS) return fail("at most %d sessions", MAXS);
     if (c->mtp < -1 || c->mtp > DEPTH) return fail("mtp is -1 to %d", DEPTH);
@@ -128,6 +135,7 @@ int lisa_load(const lisa_config *c) {
     if (setjmp(jb)) { fatal_jmp = NULL; return fail("%s", fatal_msg); } // the process should exit: the load is half done
     fatal_jmp = &jb;
     const int files = gguf_open(c->model ? c->model : qwen4.id);
+    begun = 1;
     model = model_of();
     model->load(files, ns, c->ctx, c->draft);
     tok_init();
@@ -147,6 +155,7 @@ void lisa_min_len(int s, int len) { if (valid(s)) S[s].until = len, S[s].ver++; 
 void lisa_max_len(int s, int len) { if (valid(s)) S[s].upto = len > 0 ? len : INT_MAX; }
 void lisa_sample(int s, const lisa_sampler *smp) { if (valid(s)) S[s].smp = smp ? *smp : (lisa_sampler){0}, S[s].ver++; }
 const float *lisa_logits(int s) {
+    ENTRY(NULL)
     if (!valid(s) || !S[s].exact || S[s].lg < 0) return NULL;
     if (lg_ticket >= 0) gpu_wait(lg_ticket); // unified memory: the rows are readable once their submission is done
     return head_logits(S[s].lg);

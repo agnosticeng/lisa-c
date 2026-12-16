@@ -129,11 +129,18 @@ static void proj_prefill(int n, const Ten *const *w, int T, uint64_t x, uint64_t
 // prompt the prefill tile. kind 'a' (bf16 out), 'f' (F32 out), 'l' (hyper low), 'u' (hyper mix of the normalized streams
 // aux), 'g' (bf16(v) silu(aux)); the prefill tile has 'a' and 'u' alone. Up to 2 rows take the column tile, 3 to 16 a row
 // group the matrix tile (Splash's choice on this GPU): one group of the plan's rows in 16-row fragments
-// (matrixRowGroups: _m16 to _m64), two past 64 rows; the hyper mix's of 16 rows each, unsplit.
+// (matrixRowGroups: _m16 to _m64), two past 64 rows; the hyper mix's of 16 rows each, unsplit. A GPU without the matrix
+// tile (gpu_matrix) takes the prefill and column tiles for these rows.
 int decoding;
 void proj(char kind, const Ten *w, int T, uint64_t x, uint64_t y, uint64_t aux, int stride, int off) {
     const int K = (int)w->ne[0], N = (int)w->ne[1], mix = kind == 'u', prompt = T > 64 && !decoding;
     if (prompt && !mix) { proj_prefill(1, &w, T, x, y, stride, &off); return; }
+    if (T > 2 && !gpu_matrix() && !mix) { // the prefill tile, or for the kinds it lacks the column tile, two rows at a time
+        if (kind == 'a') { proj_prefill(1, &w, T, x, y, stride, &off); return; }
+        const uint64_t to = (uint64_t)stride * (kind == 'f' ? 4 : 2);
+        for (int r = 0; r < T; r += 2) proj(kind, w, T - r < 2 ? 1 : 2, x + (uint64_t)r * K * 2, y + r * to, aux ? aux + (uint64_t)r * stride * 2 : 0, stride, off);
+        return;
+    }
     const unsigned f = fmt_id(w);
     const struct { uint32_t rows, input_size, out_stride, out_offset, format, splits; } p = {T, K, mix ? N : stride, off, f, mix ? 1 : splits(T, N, K, (long)rowb(w) * N)};
     const int aux_in = mix || kind == 'g', two = T > 64;
@@ -141,7 +148,7 @@ void proj(char kind, const Ten *w, int T, uint64_t x, uint64_t y, uint64_t aux, 
     img_planes(w, b + 1);
     const char e[2] = {kind}; char tile[8] = "";
     if (T > 2) snprintf(tile, sizeof tile, "_m%d", mix ? 16 : ((two ? (T + 1) / 2 : T) + 15) / 16 * 16);
-    if (prompt) gpu_run(key("gguf_prefill_u %u %u %u", f, f, f), b, 6, &p, sizeof p, GRID((T + 127) / 128, N / 64, 1, 128));
+    if (prompt || (T > 2 && !gpu_matrix())) gpu_run(key("gguf_prefill_u %u %u %u", f, f, f), b, 6, &p, sizeof p, GRID((T + 127) / 128, N / 64, 1, 128));
     else gpu_run(key("gguf_%s_%s%s %u %u %u", T > 2 ? "matrix" : "column", kind == 'f' ? "a_f32" : e, tile, f, f, f), b, 8, &p, sizeof p,
                  GRID((mix ? N / 4 : N) / 32, p.splits, T <= 2 ? 1 : mix ? (T + 15) / 16 : 1 + two, 256));
 }
@@ -151,6 +158,7 @@ void proj_fused(int n, Ten *const *w, int T, uint64_t x, uint64_t y, int stride,
         else for (int s = 0; s < n; s++) proj('a', w[s], T, x, y, 0, stride, off[s]);
         return;
     }
+    if (T > 2 && !gpu_matrix()) { proj_prefill(n, (const Ten *const *)w, T, x, y, stride, off); return; }
     int o[3] = {0, 1, 2}, N = 0; long bytes = 0; // the segments in Splash's tile order: the most bits a weight first, stably
     for (int i = 1; i < n; i++) for (int j = i; j > 0 && rowb(w[o[j]]) > rowb(w[o[j - 1]]); j--) { const int t = o[j]; o[j] = o[j - 1]; o[j - 1] = t; }
     struct { uint32_t rows, input_size, out_stride, cols[3], fmt[3], offset[3], splits; } p = {T, (uint32_t)w[0]->ne[0], stride, {0}, {0}, {0}, 0};

@@ -12,6 +12,7 @@ static void drop_captures(void) {
 // pick waits after its tokens, and after it, without a DFlash2 draft, the MTP block's draft: the block reads every row
 // too. No wait at the end: the GPU runs the queue in order, and every step or append starts with a sync.
 static int run_prompts(int n, const LisaPrompt *p) {
+    ENTRY(-1)
     static int rs[PROWS], rp[PROWS];
     for (int k = 0; k < n; k++)
         if (S[p[k].s].len + p[k].n + DEPTH + 4 > sess_ctx) return fail("context full (%d + %d of %d tokens)", S[p[k].s].len, p[k].n, sess_ctx);
@@ -64,6 +65,7 @@ int lisa_append(int s, const int *tok, int n) { return n <= 0 ? 0 : run_prompts(
 
 int lisa_take_capture(int s, void **data, size_t *bytes) {
     *data = NULL; *bytes = 0;
+    ENTRY(-1)
     for (int k = 0; k < LANES; k++) {
         if (caps[k].s != s) continue;
         caps[k].s = -1;

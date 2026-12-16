@@ -2,6 +2,21 @@
 // (each documented where it is defined).
 #pragma once
 #include "../models/qwen4/qwen4.h"
+#include <TargetConditionals.h>
+
+// On iOS a fatal error inside a call of the interface (the GPU refused in the background, memory) ends the engine, not the
+// app: the call returns r, as does every later one. ENTRY(r) opens each function that uses the GPU; nested ones are the outer's.
+#if TARGET_OS_IPHONE
+int dead(void);  // the engine has ended; lisa_error says why
+void died(void);
+static inline void entry_end(jmp_buf **mine) { if (*mine && fatal_jmp == *mine) fatal_jmp = NULL; }
+#define ENTRY(r) \
+    if (dead()) return r; \
+    jmp_buf entry_buf; __attribute__((cleanup(entry_end))) jmp_buf *entry_mine = fatal_jmp ? NULL : &entry_buf; \
+    if (entry_mine) { if (setjmp(entry_buf)) { died(); return r; } fatal_jmp = &entry_buf; }
+#else
+#define ENTRY(r)
+#endif
 
 // sessions, MTP drafts per verify, most sessions in one decode forward (the kernels' lanes), most rows in one
 enum { MAXS = GSES, DEPTH = 3, LANES = 8, VROWS = Q4_VROWS };

@@ -51,7 +51,9 @@ Not supported: the 2.1 checkpoint that is not Turbo, quantized weights, `lisa se
 
 ## As a library
 
-`make lib` builds `build/liblisa-image.dylib`, which a release ships with its interface, `include/lisa-image.h`. It needs
+`make lib` builds `build/liblisa-image.dylib`, which a release ships with its interface, `include/lisa-image.h`; `make
+release` the rest of it: `liblisa-image.a`, to link, and `LisaImage.xcframework`, the same for Xcode and Swift packages
+(macOS alone: no iPhone or iPad has the memory). It needs
 no other file than the model's, and macOS 26.
 
 ```c

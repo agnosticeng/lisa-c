@@ -49,7 +49,7 @@ extern int sess_ctx; // tokens per session
 // keep, in slot k, its k-th session's recurrent states after that session's row cap_at[k] - 1.
 extern int cap_at[8];
 static inline uint64_t at_session(uint64_t buffer, int s) { return buffer + (uint64_t)s * sess_stride; }
-size_t ram_room(int files); // the bytes a load may take: the RAM (physical - 8 GiB) the mapped weights leave
+size_t ram_room(int files); // the bytes a load may take: the RAM (physical - 8 GiB) the mapped weights leave; iOS: what it allows the app
 
 // head.c: a target head's logits and picks. The model sets H at its load: session 0's tokens, the sessions' samplers (8
 // words each, GSES), the logits rows, the picks of out 3 and the greedy pick's partials (32 words a row); vocabulary.

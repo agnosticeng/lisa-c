@@ -1,15 +1,15 @@
 # Builds one package on its published release (or by hand) and attaches its archive to the release. Each package has its
 # own version; the release's tag, <package>-v<version>, says which one to build:
 #   lisa-cli-v*     the lisa command (code, serve, run, image), LICENSE and NOTICE
-#   lisa-text-v*    liblisa-text.dylib and its interface lisa.h, LICENSE and NOTICE (for an app that loads the engine at
-#                   run time)
-#   lisa-image-v*   liblisa-image.dylib and its interface lisa-image.h, LICENSE and NOTICE (the same, for images from
-#                   prompts)
-# The archive is <tag>-macos-arm64.tar.gz, with its checksum in SHA256SUMS. README.md says which packages a change releases.
+#   lisa-text-v*    liblisa-text.dylib (for an app that loads the engine at run time), liblisa-text.a (to link) and their
+#                   interface lisa.h, LICENSE and NOTICE; LisaText.xcframework, for macOS and iOS
+#   lisa-image-v*   the same for images from prompts: liblisa-image, lisa-image.h, LisaImage.xcframework (macOS alone)
+# The archive is <tag>-macos-arm64.tar.gz, the XCFramework <tag>.xcframework.zip; SHA256SUMS holds their checksums.
+# README.md says which packages a change releases.
 # (Up to v0.0.6 one tag released the three together.)
 # Published archives are never replaced: apps pin their version and checksum.
-# The kernels compile at run time from sources embedded in the library, so the build needs the macOS 26 SDK (Metal 4,
-# MTLLanguageVersion4_0) but no GPU; `make test` runs against the stub engine, with no model.
+# The kernels compile at run time from sources embedded in the library, so the build needs the macOS 26 SDK (and, for
+# the XCFramework, iOS 26's; Metal 4, MTLLanguageVersion4_0) but no GPU; `make test` runs against the stub engine, with no model.
 name: release
 
 on:
@@ -43,8 +43,8 @@ jobs:
         run: |
           case "$TAG" in
             lisa-cli-v[0-9]*)   make -j"$(sysctl -n hw.ncpu)"; files="build/lisa" ;;
-            lisa-text-v[0-9]*)  make -C lisa-text lib; files="lisa-text/build/liblisa-text.dylib lisa-text/include/lisa.h" ;;
-            lisa-image-v[0-9]*) make -C lisa-image lib; files="lisa-image/build/liblisa-image.dylib lisa-image/include/lisa-image.h" ;;
+            lisa-text-v[0-9]*)  make -C lisa-text lib release VERSION="${TAG#lisa-text-v}"; files="lisa-text/build/liblisa-text.dylib lisa-text/build/release/liblisa-text.a lisa-text/include/lisa.h" ;;
+            lisa-image-v[0-9]*) make -C lisa-image lib release VERSION="${TAG#lisa-image-v}"; files="lisa-image/build/liblisa-image.dylib lisa-image/build/release/liblisa-image.a lisa-image/include/lisa-image.h" ;;
             *) echo "$TAG: not lisa-cli-v*, lisa-text-v* or lisa-image-v*" >&2; exit 1 ;;
           esac
           echo "FILES=$files" >> "$GITHUB_ENV"
@@ -57,6 +57,10 @@ jobs:
           cp $FILES LICENSE NOTICE "dist/$name/"
           cd dist
           tar -czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > SHA256SUMS
+          shopt -s nullglob # lisa-cli has no XCFramework
+          for x in ../lisa-*/build/*.xcframework; do ditto -c -k --keepParent "$x" "$TAG.xcframework.zip"; done
+          shasum -a 256 *.tar.gz *.zip > SHA256SUMS
       - name: Upload
-        run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --repo agnosticeng/lisa-c
+        run: |
+          shopt -s nullglob
+          gh release upload "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS --repo agnosticeng/lisa-c

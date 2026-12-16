@@ -5,6 +5,10 @@
 #include "../core/util.h"
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <compression.h>
+#endif
 #include <stdatomic.h>
 
 static id<MTLDevice> dev; static id<MTLCommandQueue> queue; static id<MTLFence> fence;
@@ -19,10 +23,14 @@ static const _Alignas(8) uint8_t k_lz[] = {
 #embed KERNELS // the engine's bundle, which its Makefile names
 };
 static const char *k_file[96]; static int nfile;
-static void bundle_load(void) { // libcompression opened at run time, so that nothing more links
+static void bundle_load(void) { // libcompression opened at run time, so that nothing more links (iOS: linked)
     const uint64_t n = *(const uint64_t *)k_lz;
+#if TARGET_OS_IPHONE
+    size_t (*decode)(void *, size_t, const void *, size_t, void *, int) = (void *)compression_decode_buffer;
+#else
     void *lib = dlopen("/usr/lib/libcompression.dylib", RTLD_LAZY);
     size_t (*decode)(void *, size_t, const void *, size_t, void *, int) = lib ? dlsym(lib, "compression_decode_buffer") : NULL;
+#endif
     char *s = malloc(n + 1);
     if (!decode || decode(s, n, k_lz + 8, sizeof k_lz - 8, NULL, 0x306 /* COMPRESSION_LZMA */) != n) fail("the kernels' sources", nil);
     s[n] = 0;
@@ -85,8 +93,11 @@ static struct Pipe *pipeline(const char *k) {
 }
 
 // The GPU's cores (Splash's DeviceCapabilities::plannedGpuCores: the IORegistry's gpu-core-count of the AGX
-// accelerator), IOKit opened at run time so that nothing more links.
+// accelerator), IOKit opened at run time so that nothing more links. iOS keeps the registry from apps: an iPhone Pro's 6.
 int gpu_cores(void) {
+#if TARGET_OS_IPHONE
+    return 6;
+#else
     static int cores;
     if (cores) return cores;
     cores = 40;
@@ -99,6 +110,7 @@ int gpu_cores(void) {
     NSNumber *v = gpu ? CFBridgingRelease(prop(gpu, CFSTR("gpu-core-count"), kCFAllocatorDefault, 0)) : nil;
     if (v.intValue > 0) cores = v.intValue;
     return cores;
+#endif
 }
 
 // Memory: the scratch first, then the weight files, then the extents; used: those every encoder declares.
@@ -122,7 +134,26 @@ static int find(uint64_t a) {
     fatal("device address %llx in no buffer", (unsigned long long)a);
 }
 enum { SHARED = MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked };
-size_t gpu_max_buffer(void) { if (!dev) dev = MTLCreateSystemDefaultDevice(); return dev.maxBufferLength; }
+// The decode matrix tile writes outside its bounds on Apple9 GPUs (M3, M4, A17 Pro: wrong numbers), where Splash runs no
+// plan of it (LinearGguf.cpp addGgufMatrix). On iOS no family runs it: only an A17 Pro has been measured.
+int gpu_matrix(void) {
+#if TARGET_OS_IPHONE
+    return 0;
+#else
+    static int runs = -1;
+    if (runs < 0) runs = [dev supportsFamily:MTLGPUFamilyApple10];
+    return runs;
+#endif
+}
+size_t gpu_max_buffer(void) {
+    if (!dev) dev = MTLCreateSystemDefaultDevice();
+#if TARGET_OS_SIMULATOR
+    fatal("the engine needs Metal 4, which the simulator does not have: run on a device");
+#elif TARGET_OS_IPHONE
+    if (![dev supportsFamily:MTLGPUFamilyApple9]) fatal("the engine needs an A17 Pro, A18 or M3 chip or later"); // Splash's least
+#endif
+    return dev.maxBufferLength;
+}
 void *gpu_host(uint64_t a) { return mem[0].host + (a - mem[0].at); }
 uint64_t gpu_file(int f) { if (!mem[1 + f].len) fatal("weight file %d is no longer in GPU memory", f); return mem[1 + f].at; }
 static void forget(int m) {
@@ -134,6 +165,10 @@ static void forget(int m) {
 void gpu_file_drop(int f) { forget(1 + f); } // its pages stay in the page cache, which the system may reclaim; they are no longer wired
 static id<MTLBuffer> mapped(void *map, size_t size) { return [dev newBufferWithBytesNoCopy:map length:size options:SHARED deallocator:nil]; }
 void gpu_file_back(int f, void *map, size_t size) { if (!mem[1 + f].len && !put(1 + f, mapped(map, size), 1)) fatal("weight file %d does not fit a GPU buffer", f); }
+uint64_t gpu_mapped(const void *at, size_t bytes) { // whole pages around them; the mapping stays
+    const uint64_t from = (uint64_t)at & ~16383ull, end = ((uint64_t)at + bytes + 16383) & ~16383ull;
+    return add(mapped((void *)from, end - from), 1) ? mem[nmem - 1].at + ((uint64_t)at - from) : 0;
+}
 uint64_t gpu_scratch(size_t bytes) { forget(0); return bytes && put(0, [dev newBufferWithLength:bytes options:SHARED], 1) ? mem[0].at : 0; }
 void gpu_drop(uint64_t a) { forget(find(a)); }
 uint64_t gpu_extent(size_t bytes, void **h, int every) {

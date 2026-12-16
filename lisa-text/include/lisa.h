@@ -1,5 +1,9 @@
 // lisa.h: the lisa-text engine as a library (build/liblisa-text.a): one model, sessions, prefill and decode.
 // Used by lisa-code, whose docs/lisa-text-interface.md explains each call; lisa-code's stub engine implements it too.
+// On iOS (LisaText.xcframework), the model is a path to a .gguf file. iOS refuses the GPU to an app in the background: make
+// no call there that runs the model, and let the one under way return before the app leaves the foreground (give long
+// prompts to lisa_append in pieces, so that none lasts). A GPU error makes the call return -1 and every later one fail,
+// where elsewhere it ends the process: the app must then be started again.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -41,15 +45,15 @@ typedef struct {
     const char *tools_intro;     // in the first system message, before the tool schemas (its leading line breaks only after other text)
     const char *tools_outro;     // after them
     int tools_spaced;            // schemas written with ", " and ": " separators (Python json.dumps)
-    int tools_bare;              // a schema is the function alone, without {"type": "function", "function": ...} around it
     int tool_style;              // LISA_TOOLS_*
     const char *tool_open;       // marks a tool call in the reply, e.g. "<tool_call>"
     const char *tool_close;      // e.g. "</tool_call>"
-    const char *tool_between;    // between two calls of one turn; NULL: nothing
     lisa_sampler sampler;        // the model's recommended sampling
     const char *image_open;      // before an image's tokens (lisa_image); NULL: the model reads no images
     const char *image_close;     // after them
-} lisa_chat;
+    int tools_bare;              // a schema is the function alone, without {"type": "function", "function": ...} around it
+    const char *tool_between;    // between two calls of one turn; NULL: nothing
+} lisa_chat; // grows at its end only: programs built for an older engine read it
 
 const lisa_chat *lisa_info(void); // after lisa_load
 

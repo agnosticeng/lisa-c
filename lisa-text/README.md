@@ -19,6 +19,33 @@ for more (up to 262,144). Its weights have their own licence, with conditions on
 
 Text out only. Greedy or sampled decoding, for Qwen 4 both with MTP or DFlash2 drafts.
 
+## In an app
+
+A release of lisa-text holds the engine for macOS as `liblisa-text.dylib` (to load at run time) and `liblisa-text.a` (to
+link), and for macOS and iOS as `LisaText.xcframework`, a static framework: `import LisaText` gives the interface of
+`include/lisa.h`. `make lib release` builds them all. In a Swift package:
+
+```swift
+.binaryTarget(name: "LisaText",
+              url: "https://github.com/agnosticeng/lisa-c/releases/download/lisa-text-v<version>/lisa-text-v<version>.xcframework.zip",
+              checksum: "<its line in SHA256SUMS>")
+```
+
+On iOS:
+
+- iOS 26 and an A17 Pro, A18 or M3 chip or later (GPU family Apple9). The simulator has no Metal 4: an app builds and
+  starts there, and `lisa_load` fails with a message.
+- `lisa_config.model` is the path of a `.gguf` file, which the app downloads itself. LFM3 1.7B is the model for phones;
+  Qwen 4 does not fit one.
+- The context is what the memory iOS allows the app holds (`os_proc_available_memory`), at most 32,768 tokens by default.
+- iOS refuses the GPU to an app in the background. Run the model in the foreground only, and give long prompts to
+  `lisa_append` in pieces. After a GPU error every call fails with the error, and the app must be started again.
+- Calls block: make them from one thread, not the main one.
+
+LFM3 1.7B on an iPhone 15 Pro Max (A17 Pro, 8 GB, iOS 27.2): about 500 tokens/s of prompt and 38 generated at first,
+240 to 300 and 36 after a minute of continuous work; 1.5 GB of memory, 6 to 11 s to load. Its next-token distributions are as close to the full-precision model's as on a Mac (mean KL
+0.001). Other iPhones have not been measured.
+
 ## Images
 
 `lisa run --image photo.jpg -p "What is this?"`, `lisa_image` in the library, `image_url` parts in `lisa serve`. PNG, JPEG,
@@ -65,6 +92,7 @@ WebP, GIF (its first frame), HEIC and whatever else macOS decodes.
 ```sh
 make                       # build/lisa
 make lib                   # build/liblisa-text.a and build/liblisa-text.dylib, with include/lisa.h
+make release               # build/release/liblisa-text.a and build/LisaText.xcframework (macOS, iOS)
 ./build/lisa -p "The capital of France is" -n 128
 ./build/lisa -c -p "Explain the gated delta rule in two sentences."   # chat template
 ./build/lisa -p "First prompt" -p "Second prompt" -n 64              # two sessions decoded together

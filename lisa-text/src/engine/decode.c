@@ -131,6 +131,7 @@ static void pick_again(int s) {
     if (*tk != was) x->draft = 0; // the draft followed it
 }
 int lisa_next(int s) {
+    ENTRY(-1)
     if (s < 0 || s >= ns || !S[s].live || !S[s].len) return -1;
     gpu_idle(); // the queue runs in order: the last submission done, the one that made the pick is
     pick_again(s);
@@ -138,6 +139,7 @@ int lisa_next(int s) {
 }
 // One step for n sessions; tokens[len] of each is its pending pick.
 int lisa_decode(int n, const int *sess, const lisa_sampler *smp, int *out, int *nout) {
+    ENTRY(-1)
     const double t = now();
     int exact = 0, d, with[MAXS], at[MAXS], without[MAXS], keep[LANES], m = 0, k = 0;
     if (n < 1 || n > MAXS) return fail("1 to %d sessions in one step", MAXS);

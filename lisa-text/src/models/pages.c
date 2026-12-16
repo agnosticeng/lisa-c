@@ -1,6 +1,10 @@
 // lisa-text: the pages of the key/value caches (models.h), as Splash's ops/PageStorage, engine/KvPool and KvCache keep them.
 #include "models.h"
+#include <TargetConditionals.h>
 #include <sys/sysctl.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
 
 struct Pool pool;
 struct Extent extent[257];
@@ -14,6 +18,11 @@ static struct { uint32_t *page; int n; } held[GSES]; // each session's pages
 
 int part_io(void *p, size_t n, FILE *f, int write) { return (write ? fwrite(p, 1, n, f) : fread(p, 1, n, f)) == n ? 0 : -1; }
 size_t ram_room(int files) {
+#if TARGET_OS_IPHONE
+    // what iOS still lets this app take, less 256 MiB for the app itself; mapped files do not count against it
+    const size_t left = os_proc_available_memory(), app = (size_t)256 << 20;
+    if (left) return left > app ? left - app : 0; // 0: the simulator, whose memory is the Mac's
+#endif
     uint64_t mem; size_t ml = sizeof mem; sysctlbyname("hw.memsize", &mem, &ml, 0, 0);
     double room = (double)mem - 8.0 * (1 << 30);
     for (int f = 0; f < files; f++) room -= (double)fsz[f];

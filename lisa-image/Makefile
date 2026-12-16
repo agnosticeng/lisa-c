@@ -1,5 +1,7 @@
 # make        the command alone: build/lisa-image (the root Makefile builds it into lisa, as `lisa image`)
-# make lib    build/liblisa-image.dylib, for an app that loads it at run time (include/lisa-image.h); a release ships it
+# make lib    build/liblisa-image.dylib, for an app that loads it at run time (include/lisa-image.h)
+# make release   what a release ships beside it: build/release/liblisa-image.a and build/LisaImage.xcframework, for macOS
+#             alone, as the model needs more memory than any iPhone or iPad has (../lisa-core/tools/library.mk)
 # make test   the checks without the model; make test-model: the library drawing several images, with the model
 CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c metal/metal.m)
 SRC = $(filter-out src/main.c,$(wildcard src/*.c))
@@ -33,6 +35,13 @@ build/liblisa-image.dylib: $(OBJ)
 	  -install_name @rpath/liblisa-image.dylib -o $@
 	codesign --force --sign - $@
 lib: build/liblisa-image.dylib
+NAME = liblisa-image
+MODULE = LisaImage
+INTERFACE = include/lisa-image.h
+EXPORTED = _lisa_draw*
+SOURCES = $(CORE) $(SRC)
+PLATFORMS = macosx
+include ../lisa-core/tools/library.mk
 build/library: tests/library.c include/lisa-image.h
 	@mkdir -p build
 	clang -O2 -Wall -Wextra $< -o $@

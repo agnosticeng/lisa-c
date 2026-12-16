@@ -68,8 +68,8 @@ static void model_weights(void) {
 static Part page_part(uint32_t g, int i) { (void)i; return (Part){extent[g / pool.extent].host + (size_t)(g % pool.extent) * NFULL * KTILE, NFULL * KTILE}; }
 static void page_put(int s, int i, uint32_t g) { ((uint64_t *)host(at_session(G.pages, s)))[i] = extent[g / pool.extent].at + (uint64_t)(g % pool.extent) * NFULL * KTILE; }
 
-// Where everything goes: norms, convolutions and the embedding table as fp32 or as stored, the projections as images
-static int is_stored(const Ten *t) { return t == temb || !img_bytes(t) || t->ty < 2; }
+// Where everything goes: norms and convolutions as fp32, the projections as images. The embedding table is read in the file.
+static int is_stored(const Ten *t) { return !img_bytes(t) || t->ty < 2; }
 static size_t layout(uint64_t base, int ctx, int nsess) {
     pool = (struct Pool){.tokens = KPT, .parts = 1, .table = (uint32_t)(ctx + 15 + KPT - 1) / KPT, .part = page_part, .put = page_put};
     const uint32_t most = (uint32_t)(nsess + 1) * pool.table;
@@ -95,7 +95,7 @@ static void store(Ten *t) {
         const float *x = data(t);
         for (int c = 0; c < D; c++) for (int k = 0; k < LC; k++) to[k * D + c] = x[c * LC + k];
     } else {
-        if (t != temb && t->ty) fatal("%s: not F32", t->name);
+        if (t->ty) fatal("%s: not F32", t->name);
         memcpy(to, data(t), (size_t)rowb(t) * t->ne[1]);
     }
     t->off = t->to; t->f = -1;
@@ -119,6 +119,9 @@ static void l3_load(int files, int nsess, int ctx, const char *draft) {
     for (int i = 0; i < 64; i++) for (int k = 0; k < 2; k++) ((float *)host(G.freq))[k * 64 + i] = powf(base[k], -(float)i / 64) / (k ? 1 : ((const float *)data(factors))[i]);
     for (int i = 0; i < weights; i++) if (weight[i]->to) store(weight[i]);
     for (int l = 0; l < NL; l++) if (Ls[l].kind) Ls[l].gate->ne[1] = GATE; // its image's padding rows are zeros
+    const uint64_t table = gpu_mapped(data(temb), (size_t)rowb(temb) * NV);
+    if (!table) fatal("no GPU memory for the embedding table");
+    temb->off = table; temb->f = -1;
     for (int f = 0; f < files; f++) gpu_file_drop(f);
     H = (struct Head){G.tok, G.smp, G.lg, G.picks, G.pkp, NV};
     pages_init(nsess, 0, 0, ((uint32_t)(nsess + 1) * pool.table + pool.extent - 1) / pool.extent * pool.extent);

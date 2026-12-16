@@ -11,6 +11,7 @@ static const char magic[9] = "LISASNP1";
 static int ours(const Snap *h) { return !memcmp(h->magic, magic, 8) && !strncmp(h->id, model->identity(), sizeof h->id); }
 
 int stash(int s, int cap, int len, void **data, size_t *bytes) {
+    ENTRY(-1)
     settle(); // the GPU may still be writing the session; its states quantize on it
     Snap h = {.len = len, .draft = !cap && S[s].draft}; // a captured state holds no pending draft
     memcpy(h.magic, magic, 8); snprintf(h.id, sizeof h.id, "%s", model->identity());
@@ -27,6 +28,7 @@ int lisa_stash(int s, void **data, size_t *bytes) { return session_ok(s) ? stash
 
 // A snapshot into session s (a cached state: ref) from f, which it closes; f NULL: it could not be opened
 static int restore(int s, FILE *f, const char *what, int ref) {
+    ENTRY(-1)
     Snap h;
     int r = -1;
     if (!f || fread(&h, sizeof h, 1, f) != 1 || !ours(&h)) fail("%s: not a snapshot of this model and cache format", what);
