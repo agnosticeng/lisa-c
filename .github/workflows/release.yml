@@ -1,10 +1,12 @@
-# Builds lisa on a published release (or by hand) and attaches the artifacts to the release:
-#   lisa-cli-<tag>-macos-arm64.tar.gz     the lisa command (code, serve, run, image), LICENSE and NOTICE
-#   lisa-text-<tag>-macos-arm64.tar.gz    liblisa-text.dylib and its interface lisa.h, LICENSE and NOTICE (for an app that
-#                                         loads the engine at run time)
-#   lisa-image-<tag>-macos-arm64.tar.gz   liblisa-image.dylib and its interface lisa-image.h, LICENSE and NOTICE (the
-#                                         same, for images from prompts)
-#   SHA256SUMS                            the archives' checksums
+# Builds one package on its published release (or by hand) and attaches its archive to the release. Each package has its
+# own version; the release's tag, <package>-v<version>, says which one to build:
+#   lisa-cli-v*     the lisa command (code, serve, run, image), LICENSE and NOTICE
+#   lisa-text-v*    liblisa-text.dylib and its interface lisa.h, LICENSE and NOTICE (for an app that loads the engine at
+#                   run time)
+#   lisa-image-v*   liblisa-image.dylib and its interface lisa-image.h, LICENSE and NOTICE (the same, for images from
+#                   prompts)
+# The archive is <tag>-macos-arm64.tar.gz, with its checksum in SHA256SUMS. README.md says which packages a change releases.
+# (Up to v0.0.6 one tag released the three together.)
 # Published archives are never replaced: apps pin their version and checksum.
 # The kernels compile at run time from sources embedded in the library, so the build needs the macOS 26 SDK (Metal 4,
 # MTLLanguageVersion4_0) but no GPU; `make test` runs against the stub engine, with no model.
@@ -16,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to build and upload to
+        description: Release tag to build and upload to (lisa-text-v0.0.7)
         required: true
 
 permissions:
@@ -38,20 +40,23 @@ jobs:
       - name: Toolchain
         run: xcodebuild -version && xcrun -sdk macosx --show-sdk-version
       - name: Build
-        run: make -j"$(sysctl -n hw.ncpu)" && make -C lisa-text lib && make -C lisa-image lib
+        run: |
+          case "$TAG" in
+            lisa-cli-v[0-9]*)   make -j"$(sysctl -n hw.ncpu)"; files="build/lisa" ;;
+            lisa-text-v[0-9]*)  make -C lisa-text lib; files="lisa-text/build/liblisa-text.dylib lisa-text/include/lisa.h" ;;
+            lisa-image-v[0-9]*) make -C lisa-image lib; files="lisa-image/build/liblisa-image.dylib lisa-image/include/lisa-image.h" ;;
+            *) echo "$TAG: not lisa-cli-v*, lisa-text-v* or lisa-image-v*" >&2; exit 1 ;;
+          esac
+          echo "FILES=$files" >> "$GITHUB_ENV"
       - name: Test
         run: make test
       - name: Package
         run: |
-          cli="lisa-cli-$TAG-macos-arm64" text="lisa-text-$TAG-macos-arm64" image="lisa-image-$TAG-macos-arm64"
-          mkdir -p "dist/$cli" "dist/$text" "dist/$image"
-          cp build/lisa LICENSE NOTICE "dist/$cli/"
-          cp lisa-text/build/liblisa-text.dylib lisa-text/include/lisa.h LICENSE NOTICE "dist/$text/"
-          cp lisa-image/build/liblisa-image.dylib lisa-image/include/lisa-image.h LICENSE NOTICE "dist/$image/"
+          name="$TAG-macos-arm64"
+          mkdir -p "dist/$name"
+          cp $FILES LICENSE NOTICE "dist/$name/"
           cd dist
-          tar -czf "$cli.tar.gz" "$cli"
-          tar -czf "$text.tar.gz" "$text"
-          tar -czf "$image.tar.gz" "$image"
-          shasum -a 256 "$cli.tar.gz" "$text.tar.gz" "$image.tar.gz" > SHA256SUMS
+          tar -czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > SHA256SUMS
       - name: Upload
         run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --repo agnosticeng/lisa-c

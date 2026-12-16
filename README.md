@@ -22,4 +22,20 @@ make test            # the tests of lisa-cli, lisa-code, lisa-serve (stub engine
 | [lisa-image](lisa-image) | Images from a prompt, or from a prompt and pictures, with Qwen-Image-2.1-Turbo (its weights are for non-commercial use); `lisa image` |
 | [lisa-cli](lisa-cli) | The `lisa` command (a launcher when run alone, `lisa models`) that dispatches to the others; the terminal interface and the helpers code and serve share |
 
+## Releases
+
+Three packages are released, each with its own version and its own tag, `<package>-v<version>`. A release bumps only the
+packages whose contents changed; the others keep their version.
+
+| Package | Release it when these change |
+| --- | --- |
+| `lisa-text` | `lisa-text`, or what it uses of `lisa-core` |
+| `lisa-image` | `lisa-image`, or what it uses of `lisa-core` |
+| `lisa-cli` | `lisa-cli`, `lisa-code` or `lisa-serve`; also either engine, to ship its change in `lisa`, which has both built in |
+
+Changes to tests or docs alone release nothing. `git log <package>-v<version>.. -- lisa-image lisa-core` lists what is new
+since a package's last release (up to `v0.0.6`, one tag released the three together). Publishing a GitHub release on the
+tag builds that package and attaches its archive. Only `lisa-cli` releases are marked as the latest: publish the others
+with `gh release create --latest=false`.
+
 Each project has its own README and Makefile. Third-party attributions are in [NOTICE](NOTICE).
