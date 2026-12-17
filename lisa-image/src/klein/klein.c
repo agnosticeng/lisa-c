@@ -123,6 +123,7 @@ void klein_images(int f, Gpu at) {
         gpu_drop(window);
     }
 }
+static void close_model(void) { images = 0; memset(kept, 0, sizeof kept); memset(made, 0, sizeof made); klein_decoder_close(); }
 static void kept_drop(void) { // the GPU idle
     for (int f = K_TEXT; f <= K_DIT; f++) if (kept[f]) { klein_images_drop(f); gpu_drop(kept[f]); kept[f] = 0; made[f] = 0; }
 }
@@ -259,7 +260,7 @@ static void end(int broken) {
     if (broken) return;
     for (int f = K_TEXT; f <= K_DIT; f++) { if (!kept[f]) klein_images_drop(f); gpu_file_drop(f); }
 }
-const Model klein_model = {open_model, open_gpu, draw, end, 0, kept_drop};
+const Model klein_model = {open_model, open_gpu, draw, end, 0, kept_drop, close_model};
 
 void klein_modulate(Gpu x, Gpu mod, int shift, int scale, Gpu y, int rows) {
     const struct { uint32_t width; float epsilon; } p = {KD, 1e-6f};

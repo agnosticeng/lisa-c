@@ -124,4 +124,4 @@ static void end(int broken) {
     memset(&b, 0, sizeof b);
     if (!broken) for (int f = 0; f < FILES; f++) if (f != FILE_VAE) gpu_file_drop(f);
 }
-const Model qwen_model = {open_model, open_gpu, draw, end, 1};
+const Model qwen_model = {open_model, open_gpu, draw, end, 1, NULL, vae_close};

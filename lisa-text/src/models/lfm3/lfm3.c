@@ -195,6 +195,10 @@ static void l3_forward(int T, int out) {
     head_pick_rows(n, out, first, 0);
 }
 
+static void l3_unload(void) {
+    memset(Ls, 0, sizeof Ls); memset(&G, 0, sizeof G); memset(weight, 0, sizeof weight);
+    weights = 0; temb = onorm = NULL; eps = 0; one = at_most = 0;
+}
 static void l3_clear(int s) { pages_drop(s); memset(host(at_session(G.conv, s)), 0, NCONV * CONV); }
 static void l3_copy(int d, int s, int n) {
     memcpy(sess_tokens(d), sess_tokens(s), ((size_t)n + 8) * 4);
@@ -247,6 +251,6 @@ static const lisa_chat l3_chat = {
 };
 const Model lfm3 = {
     .arch = "lfm3", .id = "LiquidAI/LFM3-1.7B-GGUF:Q4_K_M", .chat = &l3_chat, .eos = 124895, .eot = 124900,
-    .load = l3_load, .clear = l3_clear, .copy = l3_copy, .forward = l3_forward, .stash = l3_stash, .unstash = l3_unstash,
+    .load = l3_load, .unload = l3_unload, .clear = l3_clear, .copy = l3_copy, .forward = l3_forward, .stash = l3_stash, .unstash = l3_unstash,
     .state_free = l3_state_free, .state_bytes = l3_state_bytes, .state_save = l3_state_save, .identity = l3_identity,
 };

@@ -25,6 +25,7 @@ void klein_transformer_open(const float *sigmas, Gpu context); // the steps' mod
 void klein_transformer_step(int step, const uint16_t *latent, uint16_t *velocity); // bf16 [h * w][KZ]
 void klein_decoder_alloc(int h, int w);                         // h x w latents of 32 channels: 8 h x 8 w pixels
 void klein_decoder_open(void);
+void klein_decoder_close(void); // its weights and places forgotten (their buffer already gone)
 void klein_decoder_run(const float *latent, float *pixels);    // [h][w][32] to [8 h][8 w][3], -1 to 1
 
 // The kernels of src/kernels/image/klein.metal

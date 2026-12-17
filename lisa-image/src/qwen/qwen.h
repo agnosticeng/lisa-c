@@ -28,4 +28,5 @@ void picture_encoder_alloc(const Picture *pictures, int count);
 void picture_encode(const Picture *p, float *latent);          // [h / 16][w / 16][IM_Z], not normalized
 void decoder_alloc(int h, int w);
 void decoder_open(void);
+void vae_close(void); // both nets' weights and places forgotten (their buffer already gone)
 void decoder_run(const float *latent, float *pixels);           // [16 h][16 w][4], -1 to 1

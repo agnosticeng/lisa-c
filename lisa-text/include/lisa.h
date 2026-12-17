@@ -79,7 +79,11 @@ const char *lisa_reply(int think_off); // the start of an assistant turn, reason
 enum { LISA_STEP = 16 }; // most tokens one session gains in one lisa_decode (accepted drafts + 1)
 enum { LISA_PROMPT_ROWS = 2048 }; // most rows of one prompt forward: lisa_append runs longer prompts in pieces (lisa_prompt_rows)
 
-int lisa_load(const lisa_config *c); // map the model and allocate sessions; 0 on success. One model per process.
+int lisa_load(const lisa_config *c); // map the model and allocate sessions; 0 on success. One model at a time.
+// The model gone and its memory given back: GPU buffers, mapped files, sessions; then lisa_load may load another (or the
+// same). Every session and cached state (lisa_stash) goes with it: free those first. After a failed lisa_load, it lets
+// a load be tried again. Not while another call of this interface runs.
+void lisa_unload(void);
 const char *lisa_error(void);        // message for the last failure
 int lisa_ctx(void);                  // tokens per session
 int lisa_sessions(void);             // sessions, after lisa_load

@@ -28,6 +28,9 @@ typedef struct {
 // black-forest-labs/FLUX.2-klein-4B. Nothing is downloaded. 0 on success; after a failure it may be called again with
 // another. FLUX.2 klein reads unsloth's GGUF files beside the reference's VAE and tokenizer (README.md).
 int lisa_draw_load(const char *model);
+// The model gone and its memory given back (GPU buffers, mapped files); then lisa_draw_load may open another, or the
+// same. It waits for a draw that runs; after a failure that left the GPU unusable, it lets a load be tried again.
+void lisa_draw_unload(void);
 
 // Draw into rgba, which holds width * height * 4 bytes: rows from the top; red, green, blue, alpha (not premultiplied),
 // sRGB. 0 on success, 1 when progress stopped it, -1 on failure. Qwen-Image takes about 19 GB of memory at 1024 x 1024 and

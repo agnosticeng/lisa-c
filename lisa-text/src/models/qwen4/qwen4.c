@@ -5,6 +5,7 @@
 // the picks. The target's follow their sessions' samplers, the drafts' (nv below NV) are greedy. out 3: into head_picks;
 // else a pick goes after its row (row0 + t) in its session.
 static int children; // a DFlash2 verify: its rows' children are rejection-tested (pick's p3)
+void forward_reset(void) { children = 0; }
 static void head(uint64_t res, const Ten *n, const Ten *d, const Ten *u, int T, int out, int row0, int nv) {
     Ten w = *W.tout; w.ne[1] = nv;
     mix(res, n, d, u, T, 1);
@@ -70,7 +71,7 @@ void q4_hcopy(int T, int mode, uint64_t x, uint64_t y, const int *ids) {
 
 const Model qwen4 = {
     .arch = "qwen4exp", .id = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M", .chat = &q4_chat, .eos = Q4_EOS, .eot = Q4_EOT, .mtp = 1,
-    .load = q4_load, .clear = q4_clear, .copy = q4_copy, .forward = q4_forward, .hold = q4_hold, .unhold = q4_unhold,
+    .load = q4_load, .unload = q4_unload, .clear = q4_clear, .copy = q4_copy, .forward = q4_forward, .hold = q4_hold, .unhold = q4_unhold,
     .stash = q4_stash, .unstash = q4_unstash, .state_free = q4_state_free, .state_bytes = q4_state_bytes, .state_save = q4_state_save, .identity = q4_identity,
     .image = q4_image, .image_free = q4_image_free, .images_known = q4_images_known, .images_scan = images_scan, .images_encode = q4_images_encode,
 };

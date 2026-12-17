@@ -119,9 +119,11 @@ static id<MTLBuffer> bufs[4356], used[260]; static Mem mem[4356]; static int nme
 static id<MTLResidencySet> res;
 static int put(int m, id<MTLBuffer> b, int every) {
     if (!b || (every && nused == 260)) return 0;
-    bufs[m] = b; mem[m] = (Mem){b.gpuAddress, b.length, b.contents};
-    if (every) used[nused++] = b;
-    [res addAllocation:b]; [res commit];
+    @autoreleasepool { // Metal hands the buffer out autoreleased here: a pool of the caller's thread would keep it
+        bufs[m] = b; mem[m] = (Mem){b.gpuAddress, b.length, b.contents};
+        if (every) used[nused++] = b;
+        [res addAllocation:b]; [res commit];
+    }
     return 1;
 }
 static int add(id<MTLBuffer> b, int every) {
@@ -161,7 +163,7 @@ uint64_t gpu_file(int f) { if (!mem[1 + f].len) fatal("weight file %d is no long
 static int kept; // the scratch's and the weight files' places, which stay theirs
 static void forget(int m) {
     if (!mem[m].len) return;
-    [res removeAllocation:bufs[m]]; [res commit];
+    @autoreleasepool { [res removeAllocation:bufs[m]]; [res commit]; }
     for (int i = 0; i < nused; i++) if (used[i] == bufs[m]) { used[i] = used[--nused]; used[nused] = nil; break; }
     bufs[m] = nil; mem[m].len = 0;
     while (nmem > kept && !mem[nmem - 1].len) nmem--; // their places are free again
@@ -194,9 +196,11 @@ static void res_beat(void) {
     res_held = 0;
     dispatch_source_set_timer(beat, DISPATCH_TIME_FOREVER, 0, 0);
     [res endResidency];
-    id<MTLCommandBuffer> c = [kickq commandBuffer]; id<MTLComputeCommandEncoder> k = [c computeCommandEncoder];
-    [k setComputePipelineState:kick]; [k setBuffer:kickb offset:0 atIndex:0];
-    [k dispatchThreadgroups:size3(1, 1, 1) threadsPerThreadgroup:size3(1, 1, 1)]; [k endEncoding]; [c commit];
+    @autoreleasepool {
+        id<MTLCommandBuffer> c = [kickq commandBuffer]; id<MTLComputeCommandEncoder> k = [c computeCommandEncoder];
+        [k setComputePipelineState:kick]; [k setBuffer:kickb offset:0 atIndex:0];
+        [k dispatchThreadgroups:size3(1, 1, 1) threadsPerThreadgroup:size3(1, 1, 1)]; [k endEncoding]; [c commit];
+    }
 }
 static void res_use(void) {
     res_last = now();
@@ -208,16 +212,19 @@ static void res_use(void) {
 }
 uint64_t gpu_init(void *const *files, const size_t *sizes, int n, size_t scratch) {
     NSError *e;
-    gpu_max_buffer(); queue = [dev newCommandQueue]; fence = [dev newFence];
-    res = [dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&e]; // never attached to the queue (Splash): each encoder uses what it binds
+    gpu_max_buffer();
+    if (!queue) { // once: a gpu_reset keeps them for the next
+        queue = [dev newCommandQueue]; fence = [dev newFence];
+        res = [dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&e]; // never attached to the queue (Splash): each encoder uses what it binds
+        kickq = [dev newCommandQueue]; kickb = [dev newBufferWithLength:4 options:MTLResourceStorageModePrivate]; kick = pipeline("rkick")->p;
+        resq = dispatch_queue_create("lisa.residency", DISPATCH_QUEUE_SERIAL);
+        beat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, resq);
+        dispatch_source_set_event_handler(beat, ^{ res_beat(); });
+        dispatch_activate(beat);
+    }
     if (!add([dev newBufferWithLength:scratch options:SHARED], 1)) fatal("cannot allocate %.1f GiB of GPU memory", scratch / 1073741824.0);
     for (int f = 0; f < n; f++) if (!files[f]) nmem++; else if (!add(mapped(files[f], sizes[f]), 1)) fatal("weight file %d does not fit a GPU buffer", f);
     kept = nmem;
-    kickq = [dev newCommandQueue]; kickb = [dev newBufferWithLength:4 options:MTLResourceStorageModePrivate]; kick = pipeline("rkick")->p;
-    resq = dispatch_queue_create("lisa.residency", DISPATCH_QUEUE_SERIAL);
-    beat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, resq);
-    dispatch_source_set_event_handler(beat, ^{ res_beat(); });
-    dispatch_activate(beat);
     return mem[0].at;
 }
 
@@ -227,8 +234,10 @@ static struct { Job job[32]; int n; } jobs, hjobs;
 static id<MTLCommandBuffer> cur, held, sub[8]; static id<MTLComputeCommandEncoder> enc; static int nsub;
 void gpu_begin(void) {
     res_use();
-    cur = [queue commandBufferWithUnretainedReferences];
-    enc = [cur computeCommandEncoder]; // serial, as Splash encodes: each dispatch sees what the ones before it wrote
+    @autoreleasepool { // Metal hands both out autoreleased: a pool of the caller's thread would keep them, and what they bound, until it drains
+        cur = [queue commandBufferWithUnretainedReferences];
+        enc = [cur computeCommandEncoder]; // serial, as Splash encodes: each dispatch sees what the ones before it wrote
+    }
     [enc useResources:used count:(NSUInteger)nused usage:MTLResourceUsageRead | MTLResourceUsageWrite];
     [enc waitForFence:fence];
 }
@@ -237,11 +246,11 @@ void gpu_precommit(void (*fn)(void *), void *ctx, int after) {
     if (jobs.n == 32) fatal("too many precommit jobs in one submission");
     jobs.job[jobs.n++] = (Job){fn, ctx, after};
 }
-static void end(void) { [enc updateFence:fence]; [enc endEncoding]; }
+static void end(void) { [enc updateFence:fence]; [enc endEncoding]; enc = nil; }
 // Every submission up to t done, each looked at once: a failed one (out of memory, a hang) leaves its results unwritten,
 // and everything after it would compute on them.
+static int seen;
 void gpu_wait(int t) {
-    static int seen;
     for (; seen <= t; seen++) {
         id<MTLCommandBuffer> c = sub[seen & 7];
         [c waitUntilCompleted];
@@ -261,6 +270,26 @@ int gpu_release(int run) {
     return c && run ? enqueue(c, hjobs.job, hjobs.n) : -1;
 }
 void gpu_idle(void) { if (nsub) gpu_wait(nsub - 1); }
+void gpu_reset(void) {
+    if (!queue) return;
+    held = nil; hjobs.n = jobs.n = 0;
+    if (enc) [enc endEncoding]; // a submission a failure left open: never queued
+    enc = nil; cur = nil;
+    for (; seen < nsub; seen++) [sub[seen & 7] waitUntilCompleted]; // a failed one is no failure of this
+    for (int i = 0; i < 8; i++) sub[i] = nil;
+    @autoreleasepool {
+        for (int m = 0; m < nmem; m++) if (mem[m].len) [res removeAllocation:bufs[m]];
+        [res commit];
+    }
+    for (int m = 0; m < nmem; m++) bufs[m] = nil, mem[m] = (Mem){0};
+    for (int i = 0; i < nused; i++) used[i] = nil;
+    nmem = nused = kept = 0;
+    dispatch_sync(resq, ^{ // the heartbeat stops; the next gpu_begin requests residency again
+        res_held = 0;
+        dispatch_source_set_timer(beat, DISPATCH_TIME_FOREVER, 0, 0);
+        [res endResidency];
+    });
+}
 int gpu_last(void) { return nsub - 1; }
 void gpu_span(int t, double *start, double *e) { *start = sub[t & 7].GPUStartTime; *e = sub[t & 7].GPUEndTime; }
 double gpu_time(int t) { double a, b; gpu_span(t, &a, &b); return b - a; }

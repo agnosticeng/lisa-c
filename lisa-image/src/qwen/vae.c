@@ -93,9 +93,14 @@ static void weights_begin(void) { // the two nets' weights stay once read
     weights_at = weights_end = gpu_extent(weights_size[FILE_VAE] + (64 << 20), (void **)&weights_to, 1);
     if (!weights_at) fatal("no GPU memory for the image decoder");
 }
+static int decoder_ready, encoder_ready;
+void vae_close(void) {
+    weights_at = weights_end = 0; weights_to = NULL; decoder_ready = encoder_ready = 0;
+    memset(&net, 0, sizeof net); memset(&back, 0, sizeof back); memset(&decoder, 0, sizeof decoder); memset(&encoder, 0, sizeof encoder); memset(&s, 0, sizeof s); LH = LW = 0;
+}
 void decoder_open(void) {
-    static int open; char n[96];
-    if (open) return;
+    char n[96];
+    if (decoder_ready) return;
     weights_begin();
     net.post = conv("post_quant_conv"); net.in = conv("decoder.conv_in"); net.out = conv("decoder.conv_out");
     net.norm_out = weight_of(dims[LEVELS], "decoder.norm_out.gamma");
@@ -104,11 +109,11 @@ void decoder_open(void) {
         for (int i = 0; i < 3; i++) { snprintf(n, sizeof n, "decoder.up_blocks.%d.resnets.%d", l, i); net.level[l][i] = res(n, i ? dims[l + 1] : dims[l], dims[l + 1]); }
         if (l + 1 < LEVELS) { snprintf(n, sizeof n, "decoder.up_blocks.%d.upsampler.resample.1", l); net.up[l] = conv(n); }
     }
-    open = 1;
+    decoder_ready = 1;
 }
 static void picture_encoder_open(void) {
-    static int open; char n[96];
-    if (open) return;
+    char n[96];
+    if (encoder_ready) return;
     weights_begin();
     back.post = conv("quant_conv"); back.in = conv("encoder.conv_in"); back.out = conv("encoder.conv_out");
     back.norm_out = weight_of(SMALL, "encoder.norm_out.gamma");
@@ -117,7 +122,7 @@ static void picture_encoder_open(void) {
         for (int i = 0; i < 2; i++) { snprintf(n, sizeof n, "encoder.down_blocks.%d.resnets.%d", l, i); back.level[l][i] = res(n, i ? sizes[l + 1] : sizes[l], sizes[l + 1]); }
         if (l + 1 < LEVELS) { snprintf(n, sizeof n, "encoder.down_blocks.%d.downsampler.resample.1", l); back.down[l] = conv(n); }
     }
-    open = 1;
+    encoder_ready = 1;
 }
 
 static void clear_border(int h, int w, int channels) {

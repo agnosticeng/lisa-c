@@ -178,6 +178,17 @@ typedef struct { int at, end, w, first, next; } Span;
 static struct { Span *v; int n, upto, len; } seen[GSES];
 static int any; // a session has had one
 void images_clear(int s) { seen[s].n = seen[s].upto = seen[s].len = 0; }
+// The tower's weights and extents went with the GPU's buffers; the pictures and the spans are freed
+void vision_reset(void) {
+    for (int i = 0; i < images; i++) free(image[i].pic.rgb);
+    free(image); image = NULL; images = 0;
+    for (int s = 0; s < GSES; s++) free(seen[s].v);
+    memset(seen, 0, sizeof seen); any = 0;
+    memset(&V, 0, sizeof V); memset(&tw, 0, sizeof tw);
+    weights_at = weights_end = 0; weights_host = NULL; loaded = 0;
+    tower_at = 0; tower_host = NULL; tower_patches = 0;
+    uses = pass = ring_at = 0; ring_next = 0; ring_rows = 4 * LISA_IMAGE_ROWS;
+}
 void images_scan(int s, int end) {
     const int *tok = sess_tokens(s);
     seen[s].len = end;

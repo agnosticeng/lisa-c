@@ -10,6 +10,14 @@ static uint64_t start[WEIGHT_FILES];
 static Weight *list; static int count;
 static char root[1024];
 
+void weights_close(void) {
+    for (int f = 0; f < WEIGHT_FILES; f++) {
+        if (weights_map[f] && weights_map[f] != MAP_FAILED) munmap(weights_map[f], weights_size[f]);
+        weights_map[f] = NULL; weights_size[f] = 0; start[f] = 0;
+    }
+    for (int i = 0; i < count; i++) free((char *)list[i].name);
+    free(list); list = NULL; count = 0; *root = 0;
+}
 char *file_text(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
     if (!f) fatal("cannot open %s", path);

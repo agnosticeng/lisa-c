@@ -22,6 +22,10 @@ void tok_set(int n, const char **s, int *l, uint8_t *type, int nm, const char **
     for (special0 = 0; special0 < nv && vt[special0] != 3; special0++) {}
     for (int b = 0, k = 0; b < 256; b++) { b2u[b] = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || b >= 174 ? b : 256 + k++; u2b[b2u[b]] = b; }
 }
+void tok_free(void) {
+    free(vs); free(vl); free(vt); free(ms); free(ml); free(vh); free(mh);
+    vs = ms = NULL; vl = ml = vh = mh = NULL; vt = NULL; nv = 0;
+}
 static const char **strings(const char *k, uint64_t *n, int **l) { // a string array of the metadata
     const uint8_t *p = kva(k, n); const char **s = malloc(*n * sizeof *s); *l = malloc(*n * 4);
     for (uint64_t i = 0; i < *n; i++) { (*l)[i] = (int)*(uint64_t *)p; s[i] = (const char *)p + 8; p += 8 + (*l)[i]; }

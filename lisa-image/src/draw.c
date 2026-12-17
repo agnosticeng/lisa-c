@@ -66,9 +66,10 @@ static void release(void *at) {
 }
 const char *lisa_draw_error(void) { return error; }
 
+static int begun;
 int lisa_draw_load(const char *name) {
-    static int begun; jmp_buf jb;
-    if (model) return draw_fail("a model is already loaded");
+    jmp_buf jb;
+    if (model) return draw_fail("a model is already loaded: lisa_draw_unload it first");
     if (begun) return draw_fail("the GPU could not be set up: %s", fatal_msg);
     checks_read();
     if (setjmp(jb)) { fatal_jmp = NULL; return draw_fail("%s", fatal_msg); }
@@ -81,6 +82,18 @@ int lisa_draw_load(const char *name) {
     fatal_jmp = NULL;
     model = m;
     return 0;
+}
+
+// Everything a load and the draws took, given back; the kernels compiled stay. Waits for a draw that runs.
+void lisa_draw_unload(void) {
+    pthread_mutex_lock(&drawing);
+    generation++; // a release that waits finds another image since, and does nothing
+    gpu_reset();
+    if (model && model->close) model->close();
+    weights_close(); tokens_close(); gguf_close();
+    scratch = 0; scratch_bytes = 0;
+    model = NULL; begun = working = broken = 0; *error = 0;
+    pthread_mutex_unlock(&drawing);
 }
 
 static int draw_or_fail(const lisa_draw_request *r, const lisa_draw_image *images, int count, uint8_t *rgba) {

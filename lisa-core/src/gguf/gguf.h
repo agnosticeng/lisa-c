@@ -11,7 +11,8 @@ extern uint8_t *fmap[4];                // mapped files: the GGUF shards, then a
 extern size_t fsz[4], fdat[4];          // mapped sizes, data section offsets
 int gguf_open(const char *model);       // a .gguf path, or a Hugging Face cache id org/name:QUANT; returns the files mapped
 int gguf_file(int f, const char *model, const char *quant); // the same as file f (its keys: file 0's alone), QUANT by default `quant`
-int gguf_vision(void);                  // the model's vision tower: mmproj*.gguf beside its file or in the directory above; its file number
+int gguf_vision(void);
+void gguf_close(void);                  // every file unmapped and every table emptied, for another gguf_open (the GPU's buffers of them gone first)                  // the model's vision tower: mmproj*.gguf beside its file or in the directory above; its file number
 const void *kv(const char *k);          // a key's value, after its type
 const void *kva(const char *k, uint64_t *n); // an array's elements and count
 int64_t kvi(const char *k);             // integer metadata

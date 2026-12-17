@@ -23,7 +23,8 @@ Text out only. Greedy or sampled decoding, for Qwen 4 both with MTP or DFlash2 d
 
 A release of lisa-text holds the engine for macOS as `liblisa-text.dylib` (to load at run time) and `liblisa-text.a` (to
 link), and for macOS and iOS as `LisaText.xcframework`, a static framework: `import LisaText` gives the interface of
-`include/lisa.h`. `make lib release` builds them all. In a Swift package:
+`include/lisa.h`. `make lib release` builds them all. A process holds one model at a time: `lisa_unload` gives its memory
+back (in about three seconds, as Metal frees it) and another may load. In a Swift package:
 
 ```swift
 .binaryTarget(name: "LisaText",

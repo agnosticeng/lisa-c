@@ -8,6 +8,7 @@ static struct { int s, len; void *data; size_t bytes; } caps[LANES] = {[0 ... LA
 static void drop_captures(void) {
     for (int k = 0; k < LANES; k++) { if (caps[k].data) lisa_stash_free(caps[k].data, caps[k].bytes); caps[k].data = NULL; caps[k].s = -1; }
 }
+void prompt_reset(void) { drop_captures(); }
 // The prompts' rows (one prompt's in chunks), as tokens after their sessions'. After a prompt's last row the target's
 // pick waits after its tokens, and after it, without a DFlash2 draft, the MTP block's draft: the block reads every row
 // too. No wait at the end: the GPU runs the queue in order, and every step or append starts with a sync.

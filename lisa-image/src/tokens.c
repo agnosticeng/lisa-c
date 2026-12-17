@@ -34,9 +34,15 @@ static const char *string(int *n) {
 }
 static char next(void) { while (*at && strchr(" \n\r\t,:", *at)) at++; return *at; }
 
+static char *text, **joined; static int njoined; // the file's text, which the tables point into, and the merges written apart
+void tokens_close(void) {
+    tok_free();
+    for (int i = 0; i < njoined; i++) free(joined[i]);
+    free(joined); free(text); joined = NULL; text = NULL; njoined = 0;
+}
 void tokens_open(const char *file) {
     enum { MOST = 200000 };
-    char *text = file_text(weights_path(file), NULL);
+    text = file_text(weights_path(file), NULL);
     const char **s = calloc(MOST, sizeof *s), **m = malloc(MOST * sizeof *m); int *l = calloc(MOST, 4), *ml = malloc(MOST * 4), n = 0, nm = 0;
     uint8_t *type = calloc(MOST, 1);
     at = text; expect("\"added_tokens\""); expect("[");
@@ -62,6 +68,7 @@ void tokens_open(const char *file) {
         if (c == '"') { m[nm] = x; ml[nm++] = a; continue; }
         const char *y = string(&b);
         char *j = malloc((size_t)(a + b + 1));
+        joined = realloc(joined, sizeof *joined * (size_t)(njoined + 1)); joined[njoined++] = j;
         memcpy(j, x, (size_t)a); j[a] = ' '; memcpy(j + a + 1, y, (size_t)b);
         m[nm] = j; ml[nm++] = a + b + 1;
         expect("]");

@@ -126,11 +126,11 @@ static const Model *model_of(void) {
     for (size_t i = 0; i < sizeof models / sizeof *models; i++) if (strlen(models[i]->arch) == n && !memcmp(models[i]->arch, a + 8, n)) return models[i];
     fatal("unsupported model architecture %.*s", (int)n, (const char *)a + 8);
 }
+static int loaded, begun;
 int lisa_load(const lisa_config *c) {
     checks_read();
-    static int loaded, begun;
-    if (loaded) return fail("a model is already loaded");
-    if (begun) return fail("the last load failed half way: start the program again");
+    if (loaded) return fail("a model is already loaded: lisa_unload it first");
+    if (begun) return fail("the last load failed half way: lisa_unload, then load again");
     ns = c->sessions > 0 ? c->sessions : c->sessions < 0 ? -c->sessions : 1;
     if (ns > MAXS) return fail("at most %d sessions", MAXS);
     if (c->mtp < -1 || c->mtp > DEPTH) return fail("mtp is -1 to %d", DEPTH);
@@ -152,6 +152,25 @@ int lisa_load(const lisa_config *c) {
     const int r = warmup();
     forced.warm = 0;
     return r;
+}
+
+// Everything a load took, given back: the GPU's buffers, the mapped files, the tables of the model, its pages and its
+// sessions. The kernels compiled stay: another load of any model needs only those it has not used.
+void lisa_unload(void) {
+    if (!begun) return;
+    jmp_buf jb;
+    if (!setjmp(jb)) { fatal_jmp = &jb; if (loaded) settle(), prompt_reset(); } // a GPU that failed: what it held is lost anyway
+    fatal_jmp = NULL;
+    gpu_reset();
+    if (model && model->unload) model->unload();
+    pages_reset(); tok_free(); gguf_close();
+    steps_reset(); accept_reset(); decode_reset(); cycle_clear();
+    memset(S, 0, sizeof S); memset(&nx, 0, sizeof nx); memset(&H, 0, sizeof H); memset(cap_at, 0, sizeof cap_at);
+    lg_ticket = -1; ns = mtp = decoding = 0; model = NULL; sess_ctx = 0; prompt_rows = PROWS; ram_left = 0;
+#if TARGET_OS_IPHONE
+    *death = 0;
+#endif
+    loaded = begun = 0;
 }
 
 int lisa_vocab(void) { return H.nv; }

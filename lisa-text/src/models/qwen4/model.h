@@ -186,4 +186,7 @@ void q4_unhold(void);
 
 // load.c
 int q4_load(int files, int nsess, int least, int ctx, const char *draft);
+void q4_unload(void);
+// What each file keeps of a load, back as it was before it (q4_unload)
+void kv_reset(void), state_reset(void), ple_reset(void), gdn_reset(void), dflash_reset(void), blocks_reset(void), vision_reset(void), forward_reset(void);
 extern const lisa_chat q4_chat;

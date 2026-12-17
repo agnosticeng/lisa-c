@@ -68,6 +68,7 @@ static Res res(const char *name, int in, int out) {
     if (in != out) r.shortcut = conv_of(name, "conv_shortcut");
     return r;
 }
+void klein_decoder_close(void) { weights_at = weights_end = 0; weights_to = NULL; memset(&net, 0, sizeof net); memset(&s, 0, sizeof s); LH = LW = 0; }
 void klein_decoder_open(void) { // the weights stay once read
     char n[96];
     if (weights_at) return;

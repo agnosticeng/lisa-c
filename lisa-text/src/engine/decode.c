@@ -15,6 +15,7 @@ static void timed(double t, int n) {
     }
     before.n = 0;
 }
+void decode_reset(void) { memset(cost, 0, sizeof cost); memset(&before, 0, sizeof before); }
 static int depth(int n, const int *sess) {
     int top = mtp < 0 || !drafts() ? 0 : mtp ? mtp : DEPTH, best = 0; double most = 0;
     while (top && (n > LANES || n * (top + 1) > VROWS)) top--;

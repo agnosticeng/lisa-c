@@ -67,6 +67,12 @@ int lisa_load(const lisa_config *c) {
     return 0;
 }
 
+void lisa_unload(void) {
+    for (int s = 0; s < MAXS; s++) if (S[s].live) lisa_free(s);
+    if (nreplies) free(replies[0]); // the script, which the replies point into
+    free(replies); replies = NULL; nreplies = next_reply = 0; ctx = CTX;
+}
+
 int lisa_session(void) {
     for (int s = 0; s < MAXS; s++) if (!S[s].live) { S[s] = (Sess){.live = 1}; return s; }
     err = "no free session";

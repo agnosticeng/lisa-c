@@ -11,6 +11,9 @@ int gpu_cores(void);         // the GPU's cores (40 when unknown)
 int gpu_matrix(void);        // whether it runs the decode matrix tile (gguf_matrix_*)
 // Map the n weight files (host mappings; NULL: later, by gpu_file_back) and allocate a zeroed scratch area of the given bytes; returns its device address.
 uint64_t gpu_init(void *const *files, const size_t *sizes, int n, size_t scratch);
+// Every buffer given back, for another gpu_init: the scratch, the weight files and the extents leave the GPU's memory
+// (the queue waited for, a held submission dropped). The device, its queue and the compiled kernels stay.
+void gpu_reset(void);
 void *gpu_host(uint64_t a);  // host view of a scratch address (unified memory)
 uint64_t gpu_file(int f);    // device address of weight file f
 void gpu_file_drop(int f);   // weight file f leaves the GPU's memory (the GPU idle): nothing reads it any more

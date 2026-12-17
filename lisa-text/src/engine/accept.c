@@ -14,6 +14,7 @@ typedef struct { float feature, cap; int position, accepted; } Label;
 static const double prior[TERMS] = PRIOR;
 static float terms[2][TERMS] = {PRIOR, PRIOR};
 static struct Policy { int n, next; Label label[LABELS]; double count[6][6][4][2]; } policy[2]; // count: accepted, labels
+void accept_reset(void) { for (int p = 0; p < 2; p++) for (int i = 0; i < TERMS; i++) terms[p][i] = (float)prior[i]; memset(policy, 0, sizeof policy); }
 
 static double inside(double p) { return p < 1e-6 ? 1e-6 : p > 1 - 1e-6 ? 1 - 1e-6 : p; }
 static double precision(int i) { return i ? 4.0 : 50.0; }

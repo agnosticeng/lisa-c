@@ -82,6 +82,13 @@ static void hf_snap(const char *id, char *dir, size_t n) {
     snprintf(dir, n, "%s/snapshots/%.*s", repo, (int)strcspn(ref, "\n"), ref);
 }
 static char model_dir[1024];
+void gguf_close(void) {
+    for (int f = 0; f < 4; f++) {
+        if (fmap[f] && fmap[f] != MAP_FAILED) munmap(fmap[f], fsz[f]);
+        fmap[f] = NULL; fsz[f] = fdat[f] = 0;
+    }
+    nten = nkv = 0; *model_dir = 0;
+}
 int gguf_file(int f, const char *model, const char *quant) {
     char path[1024]; glob_t g = {0};
     snprintf(path, sizeof path, "%s", model);

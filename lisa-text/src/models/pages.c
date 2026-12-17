@@ -52,6 +52,13 @@ void pages_init(int nsess, uint64_t at, size_t n, uint32_t most) {
     most_pages = own_pages = most ? most : pages;
     for (int i = 0; i < nsess; i++) held[i].page = malloc(pool.table * sizeof(uint32_t));
 }
+void pages_reset(void) {
+    for (int i = 0; i < GSES; i++) free(held[i].page);
+    free(page); free(free_list);
+    page = NULL; free_list = NULL; reclaim = NULL;
+    memset(held, 0, sizeof held); memset(bucket, 0, sizeof bucket); memset(extent, 0, sizeof extent); memset(&pool, 0, sizeof pool);
+    extents = pages = free_pages = own_pages = most_pages = 0;
+}
 void pages_cache(size_t bytes, int (*fn)(void)) { most_pages = own_pages + (uint32_t)(bytes / pool.extent_bytes) * pool.extent; reclaim = fn; }
 
 static uint32_t page_take(void) {

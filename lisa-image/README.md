@@ -98,6 +98,7 @@ uint8_t *rgba = malloc(1024 * 1024 * 4);
 lisa_draw_request r = {.prompt = "A red fox", .width = 1024, .height = 1024, .seed = 1};
 if (lisa_draw(&r, rgba)) puts(lisa_draw_error());             // blocks; r.progress follows the steps, or stops it
 lisa_draw_png("fox.png", rgba, 1024, 1024);
+lisa_draw_unload();                                           // memory given back; another model may load
 ```
 
 An edit takes the pictures as the contents of their files:

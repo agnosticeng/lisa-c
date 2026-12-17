@@ -23,6 +23,7 @@ Gpu weight_gpu(const Weight *w);
 const uint16_t *weight_host(const Weight *w);   // of a bf16 tensor
 Gpu weight_of(int64_t values, const char *fmt, ...); // the address of a bf16 tensor of that many values
 char *file_text(const char *path, size_t *n);
+void weights_close(void);                       // every file unmapped and every tensor forgotten (the GPU's buffers of them gone first)
 
 // picture.c: the pictures an edit starts from. Each function that gives a text says why it failed; NULL: it did not.
 typedef struct { uint8_t *rgba; int h, w; } Picture; // malloc'd; the colours not multiplied by the alpha
@@ -33,6 +34,7 @@ void source_over_white(const Picture *p, uint8_t *rgb);
 
 // tokens.c: the checkpoint's tokenizer.json, given by its path in the checkpoint
 void tokens_open(const char *file);
+void tokens_close(void);                        // the tokenizer and the text it was read from, freed
 char *tokens_nfc(const char *prompt);           // the prompt in Unicode's composed form, malloc'd: what the tokenizer expects; an empty prompt is a blank
 
 // layers.c: the dispatches both models' transformers share. Rows are in whole tiles of 64.
@@ -71,6 +73,7 @@ typedef struct {
     void (*end)(int broken);
     int edits;           // whether it takes pictures
     void (*idle)(void);  // when the scratch goes (the GPU idle): what the model kept besides goes too; NULL: nothing
+    void (*close)(void); // what open and the draws kept, back as before open (the GPU's buffers already gone)
 } Model;
 extern const Model qwen_model, klein_model;
 Gpu draw_scratch(size_t bytes); // the scratch of at least bytes, zeroed only when new; 0 if refused

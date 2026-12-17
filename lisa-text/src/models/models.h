@@ -18,6 +18,7 @@ typedef struct {
     // least: the sessions it may come down to, and then to a shorter context, where nsess of ctx do not fit. Returns the
     // sessions.
     int (*load)(int files, int nsess, int least, int ctx, const char *draft);
+    void (*unload)(void);              // everything the load set back as it was before it (the GPU's buffers and the files already gone)
     void (*clear)(int s);              // empty session s's state
     void (*copy)(int d, int s, int n); // session s's state for its first n tokens into session d (the GPU must be idle)
     // Encodes into the open submission, on the rows of the current row table (rows, rows_seq). out: 0 no logits, 1 the
@@ -96,4 +97,5 @@ int pages_of(int n);
 void pages_free(const uint32_t *ids, int np);
 int pages_save(const uint32_t *ids, int np, FILE *f);
 void pages_cache(size_t bytes, int (*reclaim)(void));
+void pages_reset(void); // the pool as before pages_init: no extent, no page, no session's list
 int part_io(void *p, size_t n, FILE *f, int write); // n bytes at p written to f or read from it; -1 when short

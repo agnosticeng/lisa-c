@@ -85,6 +85,7 @@ void q4_drafts(int n, const int *s, const int *p, int wide, int ahead) {
 // the recurrent states later (gdn_pend).
 struct Verify ver;
 static int forced, longest; // q4_dforce's tokens; the longest lane's position, whose tokens dlook scans
+void dflash_reset(void) { memset(&ver, 0, sizeof ver); forced = longest = 0; }
 #define PARAMS(k) (G.tpar + (uint64_t)(k) * MAXL * 16) // the lanes' parameters: to verify, and to grow their trees whole before
 #define POSITIONS (G.tres + DW_LEN * 4) // the lanes' positions, at their outcomes'
 #define PATHS (G.tres + MAXL * TRES_L * 4) // their kept rows' masks

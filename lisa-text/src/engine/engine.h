@@ -60,6 +60,7 @@ static inline void cycle_clear(void) {}
 
 // accept.c
 uint64_t mix64(uint64_t z);
+void accept_reset(void); // the model and the rates as at the start
 double lookup_rate(int sampled, int match, int depth, int agreement);
 const float *estimates(int s);
 void observe_labels(int s, int lane);
@@ -74,3 +75,6 @@ void chances_keep(int s, int lane);
 double choose_rows(int n, const int *sess, int *rows);
 void observe_wall(int n, int total, int cap, double passes, double ms);
 int measure_steps(const char *model, const char *draft);
+void steps_reset(void); // no tables, no chances: as at the start
+void decode_reset(void); // no step walls measured (decode.c)
+void prompt_reset(void); // no state captured (prompt.c)

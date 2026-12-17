@@ -281,6 +281,15 @@ int q4_load(int files, int nsess, int least, int ctx, const char *draft) {
     return nsess;
 }
 
+void q4_unload(void) {
+    memset(Ls, 0, sizeof Ls); memset(Dl, 0, sizeof Dl); memset(&W, 0, sizeof W); memset(&Dw, 0, sizeof Dw); memset(&G, 0, sizeof G);
+    eps = rbase = deps = dbase = 0;
+    nrec = natt = dffn = q4_verifying = q4_dflash = q4_tree = 0; q4_block = 2; memset(dtl, 0, sizeof dtl);
+    gcell = capb = 0;
+    memset(weight, 0, sizeof weight); weights = 0; draft_file = 0; pool_bytes = 0;
+    kv_reset(); state_reset(); ple_reset(); gdn_reset(); dflash_reset(); blocks_reset(); vision_reset(); forward_reset();
+}
+
 // The chat template of the Qwen 4 GGUF, as data (see include/lisa.h).
 static const char *const q4_efforts[] = {"high", "xhigh", "low", "off", NULL};
 const lisa_chat q4_chat = {

@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 void tok_init(void);
+void tok_free(void); // the tables tok_init or tok_set took, freed (their strings stay their source's)
 // The tokenizer from tables of another source, which stay in use: n tokens (bytes as the vocabulary writes them, lengths,
 // GGUF types: 3 a control token) and nm merges ("left right").
 void tok_set(int n, const char **s, int *len, uint8_t *type, int nm, const char **merges, int *mlen);

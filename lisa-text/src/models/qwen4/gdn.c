@@ -42,6 +42,7 @@ void gdn_fold_now(int s) { if (gdn_pend(s)) { gpu_begin(); gdn_fold(s); gpu_wait
 // The lanes of a forward of T rows, each a session's rows in a run: a verify's (ver), else the row table's. They go to
 // the table's header (SplashLaneRows), and a decode step's rows as chains (SplashTreeRow); dtree and dlay write a verify's.
 Lane lane[MAXL]; int nlane;
+void gdn_reset(void) { memset(gdn, 0, sizeof gdn); memset(kept, 0, sizeof kept); memset(lane, 0, sizeof lane); nlane = 0; }
 void lanes_of(int T) {
     const int *r = host(row_table);
     uint32_t *lanes = (uint32_t *)((uint8_t *)r - ROWS_HDR + ROWS_LANE), *tree = (uint32_t *)((uint8_t *)r - ROWS_HDR + ROWS_TREE);

@@ -5,6 +5,7 @@
 // input combines the block output before it, which stays pending in G.brb until then, with G.hw, its mix's injection
 // weights.
 static int pending;
+void blocks_reset(void) { pending = 0; }
 typedef struct { uint32_t rows, hidden, streams, rank, inject; } Hyper;
 void mix_flush(uint64_t res, int T) { // the pending output into the streams
     if (!pending) return;

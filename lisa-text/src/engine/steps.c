@@ -43,8 +43,8 @@ double step_price(int n, int rows, int cap) {
     return ms + (cap > p->cap ? wider : 0);
 }
 // A cycle's wall (StepCosts::observeContext); passes: the sum of its lanes' passes over their histories
+static double excess, square;
 void observe_wall(int n, int total, int cap, double passes, double ms) {
-    static double excess, square;
     if (!table[n].on) return;
     const double price = step_price(n, total, cap), decay = 1 - 1.0 / 64;
     excess = decay * excess + passes * (fmin(ms, 2 * (price + history_cost * passes)) - price);
@@ -55,6 +55,7 @@ void observe_wall(int n, int total, int cap, double passes, double ms) {
 // A session's chances of its next cycle's rows (Splash's keepChances): the estimates of its last tree's draft rows past
 // the anchor, those on its lookup chain's path apart. n -1 before its request's first tree: a draft's block of ones.
 static struct { int n, joined; float own[16], chain[16]; } chances[MAXS];
+void steps_reset(void) { memset(table, 0, sizeof table); memset(chances, 0, sizeof chances); memset(&forced, 0, sizeof forced); history_cost = excess = square = 0; }
 void chances_reset(int s) { chances[s].n = -1; chances[s].joined = 0; }
 void chances_keep(int s, int lane) {
     const int *o = q4_dcycle_labels(lane), n = o[83];

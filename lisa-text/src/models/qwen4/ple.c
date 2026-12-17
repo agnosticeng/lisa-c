@@ -12,6 +12,7 @@ static Job job[64]; static int njob, ring;
 // forward is cut before the embeddings. What precedes them (the first block) is a submission of its own, which runs
 // while the host gathers; Splash runs the same dispatches beside its host step (EventStep::beside).
 int ple_after = -1;
+void ple_reset(void) { memset(job, 0, sizeof job); njob = ring = 0; ple_after = -1; }
 static void gather(void *ctx, size_t part) { // 64 rows
     const Job *j = ctx;
     const int *rt = host(j->rows);

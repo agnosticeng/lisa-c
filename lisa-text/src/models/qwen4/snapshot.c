@@ -9,6 +9,7 @@ void copy(uint64_t from, uint64_t to, size_t bytes) { RUN("wcopy", (int)((bytes 
 enum { VALUES = GR_LAYER / 4, CODED = VALUES + VALUES / 32 * 2, SLOTS = 4096 }; // a layer's values, its bytes coded
 static struct { uint64_t at; void *host; } slot[SLOTS];
 static int slots, unused[SLOTS], free_slots;
+void state_reset(void) { memset(slot, 0, sizeof slot); slots = free_slots = 0; } // their extents went with the GPU's buffers
 size_t q4_state_bytes(void) { return (size_t)nrec * CODED; }
 void q4_state_free(int i) { if (i >= 0 && i < slots) unused[free_slots++] = i; }
 int q4_state_save(int i, FILE *f) { return i < 0 || i >= slots ? -1 : part_io(slot[i].host, q4_state_bytes(), f, 1); }

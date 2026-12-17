@@ -57,6 +57,7 @@ _Static_assert(sizeof(AttParams) == 384 && sizeof(IndexTreeParams) == 96 && size
 
 struct KvCommit kcv[2];
 static int ring; // the host-written rings' slot (records, positions, paths): a submission in flight may read the last
+void kv_reset(void) { kv_slots = mask_words = score_rows = 0; memset(kcv, 0, sizeof kcv); ring = 0; q4_spec = 0; }
 static uint64_t ring_at(uint64_t base, size_t slot) { return base + (uint64_t)(ring & 63) * slot; }
 #define LANES (row_table - ROWS_HDR + ROWS_LANE) // the row table's lanes (SplashLaneRows)
 #define TREE (row_table - ROWS_HDR + ROWS_TREE)  // and its tree rows (SplashTreeRow)
