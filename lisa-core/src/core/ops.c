@@ -105,9 +105,11 @@ static int splits(int T, int N, int K, long bytes) {
 // Splash's prefill tile (LinearGguf.cpp addGgufPrefill, kernels/linear/gguf_linear.metal): one dispatch per format over
 // the column tiles of its segments in order (gguf_prefill_<format>_a, 128-row tiles, 128 threads), on the narrow
 // 32-column tile where the 64-column grid holds fewer than narrowPrefillWaves threadgroups a core (prefillColumns: 2 on
-// Apple10's 32 cores or more, never on fewer).
+// Apple10's 32 cores or more, never on fewer), and always on a GPU of 6 cores or fewer: on an A17 Pro's the narrow tile
+// took 2 to 6% less time at every shape of FLUX.2 klein and LFM3 (1.70 against 1.67 TFLOPS at 1536 rows, 1.66 against
+// 1.56 at 512), the same bits.
 static void proj_prefill(int n, const Ten *const *w, int T, uint64_t x, uint64_t y, int stride, const int *off) {
-    const int K = (int)w[0]->ne[0], waves = gpu_cores() >= 32 ? 2 : 0, tiles = (T + 127) / 128;
+    const int K = (int)w[0]->ne[0], cores = gpu_cores(), waves = cores >= 32 ? 2 : 0, tiles = (T + 127) / 128, few = cores <= 6;
     for (int s = 0, done = 0; s < n; s++) {
         if (done >> s & 1) continue;
         const Fmt *f = fmt(w[s]);
@@ -120,7 +122,7 @@ static void proj_prefill(int n, const Ten *const *w, int T, uint64_t x, uint64_t
             p.cols[k] = (uint32_t)w[t]->ne[1]; p.offset[k] = off[t]; columns += p.cols[k];
             for (int j = k++; j < 3; j++) img_planes(w[t], b + 1 + 3 * j); // the last again in the free places
         }
-        const int tile = K % 128 == 0 && tiles * (columns / 64) < waves * gpu_cores() ? 32 : 64;
+        const int tile = K % 128 == 0 && (few || tiles * (columns / 64) < waves * cores) ? 32 : 64;
         gpu_run(key("gguf_prefill_%s_a%s", f->name, tile == 32 ? "_n32" : ""), b, 11, &p, sizeof p, GRID(tiles, columns / tile, 1, 128));
     }
 }
