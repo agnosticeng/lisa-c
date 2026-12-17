@@ -1,12 +1,12 @@
-// lisa-image: the checkpoint's safetensors files. They stay mapped; tensors point into them.
+// lisa-image: a checkpoint's safetensors files. They stay mapped; tensors point into them.
 #include "image.h"
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-void *weights_map[FILES]; size_t weights_size[FILES];
-static uint64_t start[FILES];
+void *weights_map[WEIGHT_FILES]; size_t weights_size[WEIGHT_FILES];
+static uint64_t start[WEIGHT_FILES];
 static Weight *list; static int count;
 static char root[1024];
 
@@ -25,8 +25,9 @@ const char *weights_path(const char *file) {
     snprintf(path, sizeof path, "%s/%s", root, file);
     return path;
 }
-static void find_root(const char *model) {
+void weights_root(const char *model) {
     struct stat st; char repo[700], ref[128] = "";
+    count = 0; // what an earlier failure opened
     snprintf(root, sizeof root, "%s", model);
     if (!stat(model, &st) && S_ISDIR(st.st_mode)) return;
     const char *slash = strchr(model, '/'), *home = getenv("HOME");
@@ -57,21 +58,15 @@ static void tensors(int f, const char *path) {
     }
     free(h);
 }
-void weights_open(const char *model) {
-    static const char *const files[FILES] = {"text_encoder/model.safetensors", "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
-        "transformer/diffusion_pytorch_model-00002-of-00002.safetensors", "vae/diffusion_pytorch_model.safetensors"};
-    find_root(model);
-    count = 0;
-    for (int f = 0; f < FILES; f++) {
-        const char *path = weights_path(files[f]); struct stat st;
-        const int fd = open(path, O_RDONLY);
-        if (fd < 0 || fstat(fd, &st) || st.st_size < 16) fatal("cannot open %s: lisa image runs Qwen-Image-2.1-Turbo", path);
-        weights_size[f] = ((size_t)st.st_size + 16383) & ~(size_t)16383;
-        weights_map[f] = mmap(0, weights_size[f], PROT_READ, MAP_SHARED, fd, 0);
-        if (weights_map[f] == MAP_FAILED) fatal("cannot map %s", path);
-        close(fd);
-        tensors(f, path);
-    }
+void weights_file(int f, const char *file, const char *model_name) {
+    const char *path = weights_path(file); struct stat st;
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0 || fstat(fd, &st) || st.st_size < 16) fatal("cannot open %s: it should be %s", path, model_name);
+    weights_size[f] = ((size_t)st.st_size + 16383) & ~(size_t)16383;
+    weights_map[f] = mmap(0, weights_size[f], PROT_READ, MAP_SHARED, fd, 0);
+    if (weights_map[f] == MAP_FAILED) fatal("cannot map %s", path);
+    close(fd);
+    tensors(f, path);
 }
 static const Weight *find(const char *name) {
     for (int i = 0; i < count; i++) if (!strcmp(list[i].name, name)) return &list[i];

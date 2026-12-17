@@ -5,6 +5,8 @@
 SHARED = $(wildcard src/kernels/*/*.metal)
 TEXT = $(wildcard ../lisa-text/src/kernels/*/*.metal)
 IMAGE = $(wildcard ../lisa-image/src/kernels/*/*.metal)
+# FLUX.2 klein's GGUF weights take lisa-text's prefill projections
+GGUF = ../lisa-text/src/kernels/linear/gguf_linear.metal
 KERNELS = $(SHARED) $(TEXT) $(IMAGE)
 CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common
 
@@ -12,10 +14,10 @@ all: build/text.lzma build/image.lzma build/lisa.lzma
 # The Metal sources, compiled at run time (src/metal/metal.m): lisa's kernels and the vendored ones (Apache-2.0, see
 # NOTICE), minified with the headers they include (build/*.min) and compressed, embedded in metal.o
 build/text.lzma: UNITS = $(SHARED) $(TEXT)
-build/image.lzma: UNITS = $(SHARED) $(IMAGE)
+build/image.lzma: UNITS = $(SHARED) $(IMAGE) $(GGUF)
 build/lisa.lzma: UNITS = $(KERNELS)
 build/text.lzma: $(SHARED) $(TEXT)
-build/image.lzma: $(SHARED) $(IMAGE)
+build/image.lzma: $(SHARED) $(IMAGE) $(GGUF)
 build/lisa.lzma: $(KERNELS)
 build/%.lzma: $(wildcard src/kernels/*/*.h ../lisa-text/src/kernels/*/*.h) tools/names.txt build/kpack Makefile
 	build/kpack tools/names.txt build/$*.min $@ $(UNITS)

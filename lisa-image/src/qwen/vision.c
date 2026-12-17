@@ -1,7 +1,7 @@
 // lisa-image: the text encoder's eyes, Qwen3-VL's vision tower: 27 blocks over 16-pixel patches, four patches merged into
 // a row of the language model. It is Qwen 4's tower (lisa-text's vision.c) with three more mergers, whose rows the
 // language model adds after its first blocks.
-#include "image.h"
+#include "qwen.h"
 
 enum { BLOCKS = 27, VD = 1152, HEADS = 16, HD = 72, QK = 80, PATCH = 1536, FF = 4304, FFP = 4352, VM = 4 * VD }; // FFP: FF in whole tiles
 static const int tapped[VISION_OUT - 1] = {8, 16, 24}; // the blocks after which the other mergers read

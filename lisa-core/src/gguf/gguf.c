@@ -82,14 +82,14 @@ static void hf_snap(const char *id, char *dir, size_t n) {
     snprintf(dir, n, "%s/snapshots/%.*s", repo, (int)strcspn(ref, "\n"), ref);
 }
 static char model_dir[1024];
-int gguf_open(const char *model) {
+int gguf_file(int f, const char *model, const char *quant) {
     char path[1024]; glob_t g = {0};
     snprintf(path, sizeof path, "%s", model);
     if (!strstr(model, ".gguf")) {
-        const char *quant = strchr(model, ':');
+        const char *given = strchr(model, ':');
         hf_snap(model, path, sizeof path);
         const size_t l = strlen(path);
-        quant = quant ? quant + 1 : "UD-Q4_K_M";
+        quant = given ? given + 1 : quant;
         snprintf(path + l, sizeof path - l, "/%s/*.gguf", quant); // a directory a quant, or files beside each other: name-QUANT.gguf
         if (glob(path, 0, 0, &g) || !g.gl_pathc) snprintf(path + l, sizeof path - l, "/*-%s.gguf", quant), glob(path, 0, 0, &g);
         if (!g.gl_pathc) fatal("no GGUF matches %s", path);
@@ -97,14 +97,15 @@ int gguf_open(const char *model) {
         for (size_t i = 1; i < g.gl_pathc; i++) if (strlen(g.gl_pathv[i]) < strlen(g.gl_pathv[best])) best = i;
         snprintf(path, sizeof path, "%s", g.gl_pathv[best]); globfree(&g);
     }
-    gguf(0, path);
+    gguf(f, path);
     const char *name = strrchr(path, '/');
-    snprintf(model_dir, sizeof model_dir, "%.*s", name ? (int)(name - path) : 1, name ? path : ".");
+    if (!f) snprintf(model_dir, sizeof model_dir, "%.*s", name ? (int)(name - path) : 1, name ? path : ".");
     char *shard = strstr(path, "00001-of-");
     if (!shard) return 1;
-    shard[4] = '2'; gguf(1, path);
+    shard[4] = '2'; gguf(f + 1, path);
     return 2;
 }
+int gguf_open(const char *model) { return gguf_file(0, model, "UD-Q4_K_M"); }
 
 int gguf_vision(void) {
     char path[1100]; glob_t g = {0};

@@ -4,7 +4,7 @@
 # check switches (lisa-core/src/core/checks.h).
 CORE = $(wildcard lisa-core/src/*/*.c lisa-core/src/*/*.m)
 TEXT = $(wildcard lisa-text/src/*/*.c lisa-text/src/models/*/*.c) lisa-text/src/lisa.c lisa-text/src/chat.c lisa-text/src/main.c
-SRC = $(CORE) $(TEXT) $(wildcard lisa-code/src/*.c lisa-serve/src/*.c lisa-cli/src/*.c lisa-cli/src/ui/*.c lisa-image/src/*.c)
+SRC = $(CORE) $(TEXT) $(wildcard lisa-code/src/*.c lisa-serve/src/*.c lisa-cli/src/*.c lisa-cli/src/ui/*.c lisa-image/src/*.c lisa-image/src/qwen/*.c lisa-image/src/klein/*.c)
 HDR = $(wildcard */include/*.h */src/*.h */src/*/*.h lisa-text/src/models/*/*.h) Makefile
 CFLAGS = -Wall -Wno-c23-extensions -fno-common -DKERNELS='"../../build/lisa.lzma"' -fobjc-arc -Ilisa-text/include -Ilisa-cli/src -Ilisa-serve/src $(if $(CHECKS),-DLISA_CHECKS) \
 	$(if $(DEBUG)$(CHECKS),-O2 -g,-Oz -flto -fno-unwind-tables -fno-asynchronous-unwind-tables)

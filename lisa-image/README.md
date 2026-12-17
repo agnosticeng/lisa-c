@@ -1,7 +1,7 @@
 # lisa-image
 
 Images from a prompt, or from a prompt and pictures, on Apple Silicon, with [Qwen-Image-2.1-Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo), in
-plain C and Metal on lisa-core's GPU backend. `lisa image`:
+plain C and Metal on lisa-core's GPU backend; on an iPhone or iPad too, with [FLUX.2 klein 4B](#flux2-klein-4b). `lisa image`:
 
 ```sh
 hf download Qwen/Qwen-Image-2.1-Turbo      # 32.4 GB
@@ -29,6 +29,41 @@ The default is 1024x1024, much faster and still sharp (`--size 2048` is a square
 | 1536x1536 | 43 s | |
 | 2048x2048 | 95 s | the most detail |
 
+## FLUX.2 klein 4B
+
+[FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) draws in 4 steps, from a prompt alone, in 4
+bits: unsloth's GGUF files of its transformer and of its text encoder, Qwen3 4B, with the reference's image decoder
+(bf16) and tokenizer. About 5 GB on disk, under 4 GB of memory at 1024x1024: it is the model of iPhones and iPads, and
+of Macs with little memory. Apache 2.0.
+
+```sh
+hf download unsloth/FLUX.2-klein-4B-GGUF flux-2-klein-4b-Q4_K_M.gguf   # 2.6 GB
+hf download unsloth/Qwen3-4B-GGUF Qwen3-4B-Q4_K_M.gguf                  # 2.5 GB
+hf download black-forest-labs/FLUX.2-klein-4B vae/diffusion_pytorch_model.safetensors tokenizer/tokenizer.json
+lisa image -m black-forest-labs/FLUX.2-klein-4B -p "A red fox sitting in fresh snow at sunrise" -o fox.png
+```
+
+`-m black-forest-labs/FLUX.2-klein-4B:Q8_0` takes another of unsloth's quantizations, for both GGUF files; Q4_K_M is the
+one checked against the reference. An app gives a directory
+instead, which holds the two GGUF files (`flux-2-klein-*.gguf`, `Qwen3-4B-*.gguf`), `vae/` and `tokenizer/`.
+
+Sizes are as Qwen-Image's, multiples of 32; on an iPhone or iPad 1024x1024 pixels at most (`LISA_DRAW_AREA_MAX_IOS`). On an M5 Max, start to finish, the memory at its peak:
+
+| Size | Time | Memory |
+| --- | --- | --- |
+| 512x512 | 2.2 s | 3.3 GB |
+| 768x768 | 3.4 s | 3.4 GB |
+| 1024x1024 | 6.1 s | 3.8 GB |
+| 1536x1536 | 16 s | 8.0 GB, the image decoder's: Macs alone |
+
+The text encoder's weights and then the transformer's are repacked, for the GPU's matrix tiles, into the memory the
+image decoder later takes; the GGUF files stay mapped, a window of them wired at a time. On an iOS device with the
+memory for them besides (at most 55% of its RAM: not an 8 GB iPhone), the repacked weights, 4 GB, stay from one image
+to the next until two seconds after the last, sparing each image after the first the 6 s an iPhone takes to read and
+repack them; on a Mac that saves nothing measurable. Compared with the reference
+(diffusers, fed the same 4-bit weights dequantized), the velocities agree to a cosine of 0.9998 and the pixels to
+0.99993; the 4 bits themselves move the image more than that (`src/klein/`).
+
 ## Editing
 
 `-i` gives a picture to start from, up to four; the prompt says what to change, or what to make of them, and calls them
@@ -47,14 +82,15 @@ the proportions of the last picture, at about 1024x1024 pixels; `--size 2048` ke
 
 The first step is the longest: it also reads the pictures.
 
-Not supported: the 2.1 checkpoint that is not Turbo, quantized weights, `lisa serve`.
+Not supported: the 2.1 checkpoint that is not Turbo, Qwen-Image's quantized weights, editing with FLUX.2 klein, `lisa serve`.
 
 ## As a library
 
 `make lib` builds `build/liblisa-image.dylib`, which a release ships with its interface, `include/lisa-image.h`; `make
-release` the rest of it: `liblisa-image.a`, to link, and `LisaImage.xcframework`, the same for Xcode and Swift packages
-(macOS alone: no iPhone or iPad has the memory). It needs
-no other file than the model's, and macOS 26.
+release` the rest of it: `liblisa-image.a`, to link, and `LisaImage.xcframework`, the same for Xcode and Swift packages,
+for macOS, iOS and the iOS simulator (which has no Metal 4: it builds there, and draws on a device). It needs no other
+file than the model's, and macOS 26 or iOS 26; on iOS an A17 Pro or later, and FLUX.2 klein, whose 3.3 to 3.8 GB want
+the `com.apple.developer.kernel.increased-memory-limit` entitlement on an 8 GB device.
 
 ```c
 if (lisa_draw_load(NULL)) puts(lisa_draw_error());            // from the Hugging Face cache; or a directory
@@ -73,33 +109,41 @@ if (lisa_draw_fit(&pictures[0], 1024, &e.draw.width, &e.draw.height)) puts(lisa_
 if (lisa_draw_edit(&e, rgba)) puts(lisa_draw_error());        // rgba holds width * height * 4 bytes
 ```
 
-It draws any number of images, of any sizes, one at a time. Memory: about 19 GB at 1024x1024 and 30 GB at 2048x2048, and
+It draws any number of images, of any sizes, one at a time. Memory, for Qwen-Image: about 19 GB at 1024x1024 and 30 GB at 2048x2048, and
 17 GB more for the first second or two, as the text encoder gives way to the transformer; under 1 GB between images. An
 edit takes up to 26 GB and 34 GB, and as much more at its start, for up to four seconds: 48 GB at most.
 
 ## How it works
 
-1. The text encoder (`src/encoder.c`), Qwen3-VL 8B's language model, runs once over the prompt; its memory is then freed.
-2. The diffusion transformer (`src/transformer.c`), 32 blocks, runs 8 steps from noise. The prompt's keys and values are
-   the same at every step, so they are computed once. Attention is over the whole image: time grows faster than pixels.
-3. The image decoder (`src/vae.c`), a convolutional net, turns the latents into pixels in one piece, without tiles.
+Each model has its own directory, `src/qwen/` and `src/klein/`, with the same three stages. Qwen-Image's:
 
-An edit's pictures go in twice. The text encoder sees them: its vision tower (`src/vision.c`) makes rows of the prompt of
-them. The transformer reads their latents, which the decoder's counterpart (`src/vae.c`) makes, in those rows' places.
+1. The text encoder (`src/qwen/encoder.c`), Qwen3-VL 8B's language model, runs once over the prompt; its memory is then freed.
+2. The diffusion transformer (`src/qwen/transformer.c`), 32 blocks, runs 8 steps from noise. The prompt's keys and values are
+   the same at every step, so they are computed once. Attention is over the whole image: time grows faster than pixels.
+3. The image decoder (`src/qwen/vae.c`), a convolutional net, turns the latents into pixels in one piece, without tiles.
+
+An edit's pictures go in twice. The text encoder sees them: its vision tower (`src/qwen/vision.c`) makes rows of the prompt of
+them. The transformer reads their latents, which the decoder's counterpart (`src/qwen/vae.c`) makes, in those rows' places.
 They come before the image, at time 0, so that their keys and values too are computed once.
 
 Weights are bf16, read from the mapped files in place; sums are kept in fp32.
 
+FLUX.2 klein's: Qwen3 4B's first 27 layers over the prompt in its chat template, padded to 512 tokens, three of their
+outputs side by side (`src/klein/encoder.c`); 5 double-stream and 20 single-stream blocks for 4 steps
+(`src/klein/transformer.c`), whose modulations depend on the step alone and are computed once; and the image decoder,
+FLUX.2's own (`src/klein/vae.c`).
+
 | Path | Role |
 | --- | --- |
-| `include/lisa-image.h`, `src/draw.c` | The library's interface: the loop over the steps, the memory the stages share |
+| `include/lisa-image.h`, `src/draw.c` | The library's interface, which opens one model or the other |
+| `src/qwen/qwen.c`, `src/klein/klein.c` | Each model's files, its loop over the steps, the memory its stages share |
 | `src/main.c` | The command line, over that interface |
 | `src/weights.c`, `src/tokens.c` | The checkpoint's safetensors files and its `tokenizer.json` |
 | `src/layers.c` | The dispatches both transformers share |
 | `src/picture.c` | The pictures of an edit: decoded by the system, resized as Pillow does |
 | `src/noise.c` | PyTorch's CPU generator, so that a seed means what it means there |
 | `src/png.c` | The PNG file, through ImageIO |
-| `src/kernels/image/` | The kernels lisa-core does not have: `attention`, `layers`, `conv` |
+| `src/kernels/image/` | The kernels lisa-core does not have: `attention`, `layers`, `conv`, `klein` |
 | `tests/` | `make test`: the noise, the PNG writer, pictures read and resized, the library's interface, the command line; no model needed. `make test-model`: the library drawing and editing several images |
 
 lisa-core's build packs the kernels, so a new identifier of Metal's library goes in `lisa-core/tools/names.txt`.

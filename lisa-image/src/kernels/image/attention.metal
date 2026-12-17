@@ -7,13 +7,13 @@ using namespace mpp::tensor_ops;
 
 constant uint MODE [[function_constant(0)]];
 
-// Rows x[row][heads * 128] into out[head][first + row][128]. MODE 0: as they are; 1: RMS-normalized, weighted and
+// Rows x[row][heads * 128] (or a row's first heads * 128 of p.row values) into out[head][first + row][128]. MODE 0: as they are; 1: RMS-normalized, weighted and
 // rotated, dimensions 2i and 2i + 1 a pair; 2: the same, i and i + 64 a pair. Grid {rows, heads} of 32 threads.
-struct HeadsParams { uint heads, first, head_stride, pad; float epsilon; };
+struct HeadsParams { uint heads, first, head_stride, row; float epsilon; }; // row: x's values a row, 0: heads * 128
 kernel void im_heads(device const bfloat *x [[buffer(0)]], device const bfloat *weight [[buffer(1)]], device const float2 *turn [[buffer(2)]],
                      device bfloat *out [[buffer(3)]], constant HeadsParams &p [[buffer(4)]], uint2 at [[threadgroup_position_in_grid]],
                      uint lane [[thread_index_in_threadgroup]]) {
-    device const bfloat4 *in = (device const bfloat4 *)(x + (ulong(at.x) * p.heads + at.y) * 128);
+    device const bfloat4 *in = (device const bfloat4 *)(x + ulong(at.x) * (p.row ? p.row : p.heads * 128) + at.y * 128);
     device bfloat4 *to = (device bfloat4 *)(out + ulong(at.y) * p.head_stride + ulong(p.first + at.x) * 128);
     if (MODE == 0) { to[lane] = in[lane]; return; }
     device const bfloat4 *w = (device const bfloat4 *)weight;

@@ -2,7 +2,7 @@
 // context is the prompt, with the latent pixels of the pictures it names in their places. Its parts read only themselves
 // and what is before them and are modulated as at time 0, so their keys and values are the same at every step:
 // transformer_context computes them once, a part after the other, and a step runs the image's rows alone.
-#include "image.h"
+#include "qwen.h"
 
 enum { LAYERS = 32 };
 static struct { // scale and gate rows of each time: the steps', then 0 for the context
@@ -19,11 +19,9 @@ void transformer_alloc(const Part *list, int count, int h, int w, int n) {
     s.times = alloc(64 * 256 * 2); s.embedded = alloc(64 * IM_D * 2); s.modulation = alloc((size_t)64 * 4 * IM_D * 2); s.out_scale = alloc(64 * IM_D * 2);
     s.turn = alloc((size_t)(P + N) * 64 * 8); s.hidden = alloc(row * 2); s.normed = alloc(row); s.x = alloc(row);
     s.q = alloc(row); s.k = alloc(row); s.v = alloc(row); s.hq = alloc(row); s.hk = alloc(keys); s.hv = alloc(keys);
-    s.state = alloc(attend_bytes((int)most)); s.context = alloc(row); s.out = alloc(row); s.gate = alloc(row * 3); s.up = alloc(row * 3);
+    s.state = alloc(attend_bytes((int)most, IM_HEADS)); s.context = alloc(row); s.out = alloc(row); s.gate = alloc(row * 3); s.up = alloc(row * 3);
     s.prefix = alloc((size_t)LAYERS * 2 * PR * IM_D * 2); s.latent = alloc(most * 128 * 2); s.in_weight = alloc((size_t)IM_D * 128 * 2);
 }
-static uint16_t bf16(float v) { uint32_t u; memcpy(&u, &v, 4); return (uint16_t)((u + 0x7fffu + (u >> 16 & 1u)) >> 16); }
-static float f32(uint16_t v) { const uint32_t u = (uint32_t)v << 16; float f; memcpy(&f, &u, 4); return f; }
 static void silu(Gpu at, size_t n) { uint16_t *v = host(at); for (size_t i = 0; i < n; i++) { const float x = f32(v[i]); v[i] = bf16(x / (1 + expf(-x))); } }
 
 // A grid's places: its rows hold the first axis where the text before them stopped, and count the two others from its middle
@@ -91,16 +89,16 @@ static void block(int l, int time, int first, int rows, int text) { // rows from
         SP("im_copy_rows", GRID(P, IM_HEADS, 1, 32), copy, prefix(l, 0), k);
         SP("im_copy_rows", GRID(P, IM_HEADS, 1, 32), copy, prefix(l, 1), v);
     }
-    heads(HEADS_PAIRS, s.q, W(IM_HD, "attn.norm_q"), turn, s.hq, rows, IM_HEADS, 0, whole(rows, 64));
-    heads(HEADS_PAIRS, s.k, W(IM_HD, "attn.norm_k"), turn, k, rows, IM_HEADS, first, stride);
-    heads(HEADS_PLAIN, s.v, 0, 0, v, rows, IM_HEADS, first, stride);
-    attend(&(Attention){rows, first + rows, text ? first + 1 : 0, 1, s.hq, k, v, whole(rows, 64), stride, s.context, text ? 0 : s.state});
+    heads(HEADS_PAIRS, s.q, W(IM_HD, "attn.norm_q"), turn, s.hq, rows, IM_HEADS, 0, whole(rows, 64), 0);
+    heads(HEADS_PAIRS, s.k, W(IM_HD, "attn.norm_k"), turn, k, rows, IM_HEADS, first, stride, 0);
+    heads(HEADS_PLAIN, s.v, 0, 0, v, rows, IM_HEADS, first, stride, 0);
+    attend(&(Attention){rows, first + rows, text ? first + 1 : 0, 1, s.hq, k, v, whole(rows, 64), stride, s.context, text ? 0 : s.state, IM_HEADS, 0});
     dense(W(DD, "attn.to_out.0"), IM_D, IM_D, s.context, s.out, rows, "");
     SP("im_gate_add", GRID(rows, 1, 1, 256), width, s.hidden, s.out, mod + IM_D * 2);
     norm(LAYER_PLUS, mod + 2 * IM_D * 2, s.hidden, s.normed, rows, IM_D);
     dense(W(DM, "img_mlp.gate_layer"), IM_MLP, IM_D, s.normed, s.gate, rows, "");
     dense(W(DM, "img_mlp.proj"), IM_MLP, IM_D, s.normed, s.up, rows, "");
-    swiglu(s.gate, s.up, rows);
+    swiglu(s.gate, s.up, rows, IM_MLP);
     dense(W(DM, "img_mlp.out"), IM_D, IM_MLP, s.gate, s.out, rows, "");
     SP("im_gate_add", GRID(rows, 1, 1, 256), width, s.hidden, s.out, mod + 3 * IM_D * 2);
 }
@@ -110,7 +108,7 @@ static void latents(const float *latent, int rows) { // into s.hidden, a command
     memset(in + rows * 128, 0, (size_t)(whole(rows, 64) - rows) * 128 * 2);
     gpu_begin();
     dense(s.in_weight, IM_D, 128, s.latent, s.out, rows, "");
-    to_f32(0, s.out, s.hidden, rows);
+    to_f32(0, s.out, s.hidden, rows, IM_D);
 }
 void transformer_context(Gpu text) {
     const int64_t DD = (int64_t)IM_D * IM_D;
@@ -122,7 +120,7 @@ void transformer_context(Gpu text) {
             norm(RMS_PLUS, weight_of(IM_D, "txt_in.text_norm.weight"), text + (size_t)part[i].at * IM_D * 4, s.normed, rows, IM_D);
             dense(weight_of(DD, "txt_in.in_layer.weight"), IM_D, IM_D, s.normed, s.x, rows, "_gelu_tanh");
             dense(weight_of(DD, "txt_in.out_layer.weight"), IM_D, IM_D, s.x, s.out, rows, "");
-            to_f32(0, s.out, s.hidden, rows);
+            to_f32(0, s.out, s.hidden, rows, IM_D);
         }
         for (int l = 0; l < LAYERS; l++) {
             block(l, steps, first, rows, !part[i].latent);

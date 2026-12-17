@@ -1,11 +1,12 @@
 # make        the command alone: build/lisa-image (the root Makefile builds it into lisa, as `lisa image`)
 # make lib    build/liblisa-image.dylib, for an app that loads it at run time (include/lisa-image.h)
-# make release   what a release ships beside it: build/release/liblisa-image.a and build/LisaImage.xcframework, for macOS
-#             alone, as the model needs more memory than any iPhone or iPad has (../lisa-core/tools/library.mk)
+# make release   what a release ships beside it: build/release/liblisa-image.a and build/LisaImage.xcframework, for macOS,
+#             iOS and the iOS simulator (../lisa-core/tools/library.mk). An iPhone or iPad draws with FLUX.2 klein 4B in
+#             4 bits; Qwen-Image needs a Mac's memory
 # make test   the checks without the model; make test-model: the library drawing several images, with the model
 CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c metal/metal.m)
-SRC = $(filter-out src/main.c,$(wildcard src/*.c))
-HDR = src/image.h include/lisa-image.h $(wildcard ../lisa-core/src/*/*.h) Makefile
+SRC = $(filter-out src/main.c,$(wildcard src/*.c src/qwen/*.c src/klein/*.c))
+HDR = src/image.h src/qwen/qwen.h src/klein/klein.h include/lisa-image.h $(wildcard ../lisa-core/src/*/*.h) Makefile
 CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common -DKERNELS='"../../build/image.lzma"' -fobjc-arc $(if $(CHECKS),-DLISA_CHECKS)
 FRAMEWORKS = -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO
 KERNELS = ../lisa-core/build/image.lzma
@@ -40,7 +41,7 @@ MODULE = LisaImage
 INTERFACE = include/lisa-image.h
 EXPORTED = _lisa_draw*
 SOURCES = $(CORE) $(SRC)
-PLATFORMS = macosx
+PLATFORMS = macosx iphoneos iphonesimulator
 include ../lisa-core/tools/library.mk
 build/library: tests/library.c include/lisa-image.h
 	@mkdir -p build

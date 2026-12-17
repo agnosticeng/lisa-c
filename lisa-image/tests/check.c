@@ -2,6 +2,7 @@
 // to FILE, pictures read and resized.
 // `check MODEL FILE`: the prompt in FILE as token ids, to compare with another tokenizer's.
 #include "../src/image.h"
+#include "../src/qwen/qwen.h"
 #include <ImageIO/ImageIO.h>
 
 #define CHECK(what, ...) do { if (!(what)) { printf("FAIL: " __VA_ARGS__); printf("\n"); return 1; } } while (0)
@@ -51,7 +52,7 @@ static int pictures(const char *path) {
 int main(int argc, char **argv) {
     if (argc == 3) {
         int *tok, skip;
-        weights_open(argv[1]); tokens_open();
+        weights_root(argv[1]); tokens_open("processor/tokenizer.json");
         const int n = tokens_prompt(file_text(argv[2], NULL), NULL, 0, &tok, &skip);
         for (int i = 0; i < n; i++) printf("%d\n", tok[i]);
         return 0;

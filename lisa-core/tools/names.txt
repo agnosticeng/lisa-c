@@ -54,6 +54,6 @@ packed_float4
 l3_conv l3_embed l3_heads l3_join l3_merge l3_prompt l3_shift l3_step l3_swiglu l3_turns l3_window
 # lisa-image's kernels:
 im_add im_attention im_average im_border im_conv im_copy_rows im_gate_add im_heads im_norm im_pixel_norm im_shortcut im_swiglu im_to_f32
-im_upsample
+im_upsample kl_enlarge kl_gate_add kl_group_norm kl_group_reduce kl_group_sums kl_modulate kl_swiglu kl_to_bf16
 # Names pasted together with ##:
 SPLASH_STORE_MAXIMA_int8_t

@@ -19,7 +19,9 @@ static const char usage[] =
     "                      and takes about six times as long; below 768, text in the image suffers.\n"
     "                      With pictures, N keeps the proportions of the last one, at about N x N pixels (1024)\n"
     "  --seed N            the noise it starts from (random, and printed)\n"
-    "  -m MODEL            a directory or a Hugging Face cache id (" MODEL ")\n";
+    "  -m MODEL            a directory or a Hugging Face cache id (" MODEL "), or\n"
+    "                      black-forest-labs/FLUX.2-klein-4B[:QUANT]: 4 steps, in 4 bits (Q4_K_M) unless QUANT says\n"
+    "                      otherwise, from a prompt alone\n";
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
 static double last; // when the last line was printed
 static int progress(void *ctx, int step, int steps) {

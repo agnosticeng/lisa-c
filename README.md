@@ -19,7 +19,7 @@ make test            # the tests of lisa-cli, lisa-code, lisa-serve (stub engine
 | [lisa-core](lisa-core) | What the two engines share: the GPU backend, the Metal kernels both use, weight files, the tokenizer, pictures |
 | [lisa-code](lisa-code) | A terminal coding agent that works in place and compacts long conversations; `lisa code` |
 | [lisa-serve](lisa-serve) | An OpenAI-compatible HTTP server with tool calls, streaming and a prompt cache; `lisa serve` |
-| [lisa-image](lisa-image) | Images from a prompt, or from a prompt and pictures, with Qwen-Image-2.1-Turbo (its weights are for non-commercial use); `lisa image` |
+| [lisa-image](lisa-image) | Images from a prompt, or from a prompt and pictures, with Qwen-Image-2.1-Turbo (its weights are for non-commercial use); from a prompt with FLUX.2 klein 4B in 4 bits, on iOS too; `lisa image` |
 | [lisa-cli](lisa-cli) | The `lisa` command (a launcher when run alone, `lisa models`) that dispatches to the others; the terminal interface and the helpers code and serve share |
 
 ## Releases

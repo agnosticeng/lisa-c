@@ -1,7 +1,7 @@
 // lisa-image: the text encoder, Qwen3-VL 8B's language model: 36 blocks, whose last one's output, before the final norm,
 // is what the diffusion transformer reads. One pass over the prompt; nothing is cached. A picture's rows hold what the
 // vision tower (vision.c) made of it.
-#include "image.h"
+#include "qwen.h"
 
 enum { LAYERS = 36, KV_HEADS = 8 };
 static struct { Gpu hidden, normed, q, k, v, hq, hk, hv, context, gate, up, turn, seen[LISA_DRAW_IMAGES_MAX][VISION_OUT]; } s;
@@ -38,7 +38,7 @@ void encoder_run(const int *tok, int n, int skip, const Picture *pictures, int c
     }
     if (count) {
         gpu_begin();
-        for (int i = 0; i < count; i++) to_f32(0, s.seen[i][0], s.hidden + (size_t)first[i] * IM_D * 4, picture_rows(&pictures[i]));
+        for (int i = 0; i < count; i++) to_f32(0, s.seen[i][0], s.hidden + (size_t)first[i] * IM_D * 4, picture_rows(&pictures[i]), IM_D);
         gpu_submit();
     }
     const int R = whole(n, 128);
@@ -50,17 +50,17 @@ void encoder_run(const int *tok, int n, int skip, const Picture *pictures, int c
         dense(W(DD, "self_attn.q_proj"), IM_D, IM_D, s.normed, s.q, n, "");
         dense(W(DD / 4, "self_attn.k_proj"), IM_D / 4, IM_D, s.normed, s.k, n, "");
         dense(W(DD / 4, "self_attn.v_proj"), IM_D / 4, IM_D, s.normed, s.v, n, "");
-        heads(HEADS_HALVES, s.q, W(IM_HD, "self_attn.q_norm"), s.turn, s.hq, n, IM_HEADS, 0, R);
-        heads(HEADS_HALVES, s.k, W(IM_HD, "self_attn.k_norm"), s.turn, s.hk, n, KV_HEADS, 0, R);
-        heads(HEADS_PLAIN, s.v, 0, 0, s.hv, n, KV_HEADS, 0, R);
-        attend(&(Attention){n, n, 1, IM_HEADS / KV_HEADS, s.hq, s.hk, s.hv, R, R, s.context});
+        heads(HEADS_HALVES, s.q, W(IM_HD, "self_attn.q_norm"), s.turn, s.hq, n, IM_HEADS, 0, R, 0);
+        heads(HEADS_HALVES, s.k, W(IM_HD, "self_attn.k_norm"), s.turn, s.hk, n, KV_HEADS, 0, R, 0);
+        heads(HEADS_PLAIN, s.v, 0, 0, s.hv, n, KV_HEADS, 0, R, 0);
+        attend(&(Attention){n, n, 1, IM_HEADS / KV_HEADS, s.hq, s.hk, s.hv, R, R, s.context, 0, IM_HEADS, 0});
         dense(W(DD, "self_attn.o_proj"), IM_D, IM_D, s.context, s.hidden, n, "_residual");
         norm(RMS, W(IM_D, "post_attention_layernorm"), s.hidden, s.normed, n, IM_D);
         dense(W(DM, "mlp.gate_proj"), IM_MLP, IM_D, s.normed, s.gate, n, "");
         dense(W(DM, "mlp.up_proj"), IM_MLP, IM_D, s.normed, s.up, n, "");
-        swiglu(s.gate, s.up, n);
+        swiglu(s.gate, s.up, n, IM_MLP);
         dense(W(DM, "mlp.down_proj"), IM_D, IM_MLP, s.gate, s.hidden, n, "_residual");
-        for (int i = 0; i < count && l + 1 < VISION_OUT; i++) to_f32(1, s.seen[i][l + 1], s.hidden + (size_t)first[i] * IM_D * 4, picture_rows(&pictures[i]));
+        for (int i = 0; i < count && l + 1 < VISION_OUT; i++) to_f32(1, s.seen[i][l + 1], s.hidden + (size_t)first[i] * IM_D * 4, picture_rows(&pictures[i]), IM_D);
         if (l % 6 == 5) gpu_submit();
     }
     gpu_idle();

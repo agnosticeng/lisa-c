@@ -30,5 +30,7 @@ refuses 'at most 4 pictures' -p x -i a -i a -i a -i a -i a
 refuses 'a side up to 2048' -p x -i "$tmp/a.png" --size 2080
 refuses 'not in the Hugging Face cache' -p x -i "$tmp/a.png" -o "$tmp/x.png" -m no/such-model
 refuses 'not in the Hugging Face cache' -p x -o "$tmp/x.png" -m no/such-model
+refuses 'not in the Hugging Face cache' -p x -o "$tmp/x.png" -m no/such-klein
+mkdir "$tmp/klein" && refuses 'has no flux-2-klein' -p x -o "$tmp/x.png" -m "$tmp/klein"
 [ ! -e "$tmp/x.png" ] || fail "a refused run leaves a file"
 echo "PASS image"
