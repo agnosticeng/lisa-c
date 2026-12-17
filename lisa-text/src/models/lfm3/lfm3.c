@@ -100,15 +100,23 @@ static void store(Ten *t) {
     }
     t->off = t->to; t->f = -1;
 }
-static void l3_load(int files, int nsess, int ctx, const char *draft) {
+static int l3_load(int files, int nsess, int least, int ctx, const char *draft) {
     if (draft) fatal("%s has no DFlash2 draft", lfm3.chat->name);
     model_weights();
     // the context: every session's pages are within the RAM the mapped weights leave, the pool growing to them as they fill
-    const int most = (int)kvi("lfm3.context_length"), want = ctx ? ctx : 32768;
-    const size_t room = ram_room(files);
-    int fit = ((want < most ? want : most) + 255) & ~255;
-    while (fit >= 256 && (layout(0, fit, nsess) > gpu_max_buffer() || layout(0, fit, nsess) + (size_t)(nsess + 1) * pool.table * NFULL * KTILE > room)) fit -= 256;
-    if (want < 256 || fit < 256 || (ctx && fit < (ctx < most ? ctx : most))) fatal("%d sessions of %d tokens do not fit the memory (at most %d each)", nsess, want, fit);
+    const int most = (int)kvi("lfm3.context_length"), want = ctx ? ctx : 32768, full = ((want < most ? want : most) + 255) & ~255, open = !ctx || least < nsess;
+    size_t mapped = 0, size = 0;
+    for (int f = 0; f < files; f++) mapped += fsz[f];
+    const size_t room = ram_room(mapped);
+    int fit = full;
+    for (;; fit -= 256) {
+        const size_t scratch = layout(0, fit, nsess);
+        size = scratch + (size_t)(nsess + 1) * pool.table * NFULL * KTILE;
+        if (fit < 256 || (scratch <= gpu_max_buffer() && size <= room)) break;
+        if (nsess > least) nsess--, fit = full + 256; // fewer sessions, then less context
+    }
+    if (want < 256 || fit < 256 || (!open && fit < full)) fatal("%d sessions of %d tokens do not fit the memory (at most %d each)", nsess, want, fit);
+    ram_left = room - size;
     sess_ctx = fit;
     layout(gpu_init((void *const *)fmap, fsz, files, layout(0, fit, nsess)), fit, nsess);
 
@@ -125,6 +133,7 @@ static void l3_load(int files, int nsess, int ctx, const char *draft) {
     for (int f = 0; f < files; f++) gpu_file_drop(f);
     H = (struct Head){G.tok, G.smp, G.lg, G.picks, G.pkp, NV};
     pages_init(nsess, 0, 0, ((uint32_t)(nsess + 1) * pool.table + pool.extent - 1) / pool.extent * pool.extent);
+    return nsess;
 }
 
 // The forward's rows: one session's in order, or one of each of several

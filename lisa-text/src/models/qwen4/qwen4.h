@@ -4,6 +4,8 @@
 #include "../models.h"
 
 enum { Q4_EOS = 248044, Q4_EOT = 248046, Q4_IMAGE = 248056, Q4_ROWS = PROWS }; // turn ends; what the PLE reads at an image's rows; most rows in one forward
+// The MTP block: 0 not in memory, 1 in memory; before the load also 2, in memory where there is room (the load settles it)
+extern int q4_block;
 extern int q4_dflash;    // a DFlash2 draft is loaded: every target forward captures the hidden rows it reads
 enum { Q4_DBLOCK = 8, Q4_DRING = 2048 }; // a DFlash2 block's rows (the anchor and 7 proposals), the context positions it reads
 // The rows of a decode forward at most, a verify tree's (more rows run the prompt path); of a DFlash2 cycle's verify

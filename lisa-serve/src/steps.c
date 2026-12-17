@@ -122,7 +122,7 @@ static void first_token(Slot *x) {
 static int join_prompts(int first) {
     LisaPrompt p[8]; Slot *xs[8]; int kinds[8], cps[8], n = 0, T = 0, busy = 0;
     for (int i = 0; i < nslots; i++) busy |= !slots[i]->done && slots[i]->fill == slots[i]->np;
-    const int most = busy ? 512 : LISA_PROMPT_ROWS;
+    const int most = busy ? 512 : lisa_prompt_rows();
     for (Slot *x = slots[first]; x && n < 8;) {
         const int k = x->np - x->fill;
         int kind, cp = next_point(x, &kind), at = cp > x->fill && cp < x->np ? cp - x->fill : 0;
@@ -169,7 +169,7 @@ int prompt_step(void) {
     // running completions it takes 512 rows, so their streams keep flowing
     int busy = 0;
     for (int i = 0; i < nslots; i++) busy |= !slots[i]->done && slots[i]->fill == slots[i]->np;
-    int most = busy ? 512 : LISA_PROMPT_ROWS;
+    int most = busy ? 512 : lisa_prompt_rows();
     int kind, cp = next_point(x, &kind);
     int k = x->np - x->fill < most ? x->np - x->fill : most;
     void *d = NULL; size_t b = 0;

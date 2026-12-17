@@ -31,7 +31,8 @@ Options:
   default is the model's (`high` for Qwen 4); `low` answers sooner.
 - `--temp`: sampling temperature. The default is the model's recommended sampling.
 - `--ctx`: tokens per session.
-- `--sessions`: engine sessions. The default is 18: the system prompt, the agent and 16 sub-agents.
+- `--sessions`: engine sessions. The default is 18: the system prompt, the agent and 16 sub-agents,
+  or as many as the memory holds (at least 2: no sub-agents).
   Fewer sessions leave more context to each.
 - `--steps`: model turns per task. The default is 200.
 - `--allow DIR`: let commands write to DIR too (a build cache, for example).

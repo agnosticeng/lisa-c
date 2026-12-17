@@ -32,6 +32,7 @@ extern struct Held { int on, n, s[MAXS], len[MAXS]; } nx;
 
 // lisa.c
 extern int lg_ticket, ns, mtp;
+static inline int drafts(void) { return model->mtp && q4_block; } // the model's MTP block is there
 int fail(const char *f, ...);
 int session_ok(int s);        // a live session, or a failure
 void drop(void);

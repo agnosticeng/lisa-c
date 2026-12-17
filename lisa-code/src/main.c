@@ -81,7 +81,7 @@ int MAIN(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0); // keep the terminal and stderr messages in order when piped
     struct timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    if (!cfg.sessions) cfg.sessions = 2 + AGENT_MAX_TASKS; // system prompt, main agent, sub-agents
+    if (!cfg.sessions) cfg.sessions = -(2 + AGENT_MAX_TASKS); // at most: system prompt, main agent, sub-agents
     if (!cfg.ctx) cfg.ctx = 65536;
     ui_init();
     if (ui_tty()) printf("\033[2m  loading the model…\033[0m\r"), fflush(stdout);

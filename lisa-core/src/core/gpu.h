@@ -6,6 +6,7 @@
 // One shared buffer holds the scratch area and the sessions; weight files and later extents are buffers of their own.
 // Everything is addressed by device address.
 size_t gpu_max_buffer(void); // largest single allocation, which bounds the scratch area
+size_t gpu_room(void);       // the memory the system lets the GPU hold (macOS: iogpu.wired_limit_mb, else a share of the RAM)
 int gpu_cores(void);         // the GPU's cores (40 when unknown)
 int gpu_matrix(void);        // whether it runs the decode matrix tile (gguf_matrix_*)
 // Map the n weight files (host mappings; NULL: later, by gpu_file_back) and allocate a zeroed scratch area of the given bytes; returns its device address.

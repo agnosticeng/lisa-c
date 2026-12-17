@@ -21,7 +21,7 @@ typedef struct {
 } Cache;
 static Cache *cache;
 static int ncache;
-long mem_used, mem_max = 8l << 30;
+long mem_used, mem_max = -1; // -1: 8 GiB, or what the engine leaves (main)
 
 // The disk tier: states that leave memory are snapshot files (the bytes of lisa_stash) in disk_dir, so they also
 // outlive the server; the oldest files go past disk_max bytes.

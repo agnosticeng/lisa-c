@@ -152,15 +152,19 @@ size_t gpu_max_buffer(void) {
 #elif TARGET_OS_IPHONE
     if (![dev supportsFamily:MTLGPUFamilyApple9]) fatal("the engine needs an A17 Pro, A18 or M3 chip or later"); // Splash's least
 #endif
+    if (checks.ram) return ((size_t)checks.ram << 30) / 8 * 5;
     return dev.maxBufferLength;
 }
+size_t gpu_room(void) { gpu_max_buffer(); return checks.ram ? ((size_t)checks.ram << 30) / 4 * 3 : dev.recommendedMaxWorkingSetSize; }
 void *gpu_host(uint64_t a) { return mem[0].host + (a - mem[0].at); }
 uint64_t gpu_file(int f) { if (!mem[1 + f].len) fatal("weight file %d is no longer in GPU memory", f); return mem[1 + f].at; }
+static int kept; // the scratch's and the weight files' places, which stay theirs
 static void forget(int m) {
     if (!mem[m].len) return;
     [res removeAllocation:bufs[m]]; [res commit];
     for (int i = 0; i < nused; i++) if (used[i] == bufs[m]) { used[i] = used[--nused]; used[nused] = nil; break; }
     bufs[m] = nil; mem[m].len = 0;
+    while (nmem > kept && !mem[nmem - 1].len) nmem--; // their places are free again
 }
 void gpu_file_drop(int f) { forget(1 + f); } // its pages stay in the page cache, which the system may reclaim; they are no longer wired
 static id<MTLBuffer> mapped(void *map, size_t size) { return [dev newBufferWithBytesNoCopy:map length:size options:SHARED deallocator:nil]; }
@@ -208,6 +212,7 @@ uint64_t gpu_init(void *const *files, const size_t *sizes, int n, size_t scratch
     res = [dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&e]; // never attached to the queue (Splash): each encoder uses what it binds
     if (!add([dev newBufferWithLength:scratch options:SHARED], 1)) fatal("cannot allocate %.1f GiB of GPU memory", scratch / 1073741824.0);
     for (int f = 0; f < n; f++) if (!files[f]) nmem++; else if (!add(mapped(files[f], sizes[f]), 1)) fatal("weight file %d does not fit a GPU buffer", f);
+    kept = nmem;
     kickq = [dev newCommandQueue]; kickb = [dev newBufferWithLength:4 options:MTLResourceStorageModePrivate]; kick = pipeline("rkick")->p;
     resq = dispatch_queue_create("lisa.residency", DISPATCH_QUEUE_SERIAL);
     beat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, resq);

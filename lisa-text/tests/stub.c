@@ -48,6 +48,9 @@ const lisa_chat *lisa_info(void) { return &chat; }
 const char *lisa_error(void) { return err; }
 static int ctx = CTX;
 int lisa_ctx(void) { return ctx; }
+int lisa_sessions(void) { return MAXS; }
+int lisa_prompt_rows(void) { return LISA_PROMPT_ROWS; }
+size_t lisa_room(void) { return (size_t)64 << 30; }
 
 int lisa_load(const lisa_config *c) {
     if (c->ctx > 0 && c->ctx < CTX) ctx = c->ctx;

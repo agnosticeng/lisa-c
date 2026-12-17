@@ -11,11 +11,13 @@
 typedef struct {
     const char *model; // GGUF path or Hugging Face cache id "org/name:QUANT"; NULL: the engine default
     int ctx;           // tokens per session, reserved at load; 0: the model's choice, 131072 for Qwen 4, 32768 for LFM3 (fewer if the RAM budget allows less)
-    int sessions;      // live sessions; 0: as many as fit
-    int mtp;           // MTP drafts per verify (Qwen 4), 1 to 3 (fewer when many sessions decode together); 0: auto; -1: no MTP
+    int sessions;      // live sessions; 0: one; below 0: at most that many (-8: 8), fewer, but two, and then a shorter context
+                       // than ctx where the memory holds less (lisa_sessions, lisa_ctx)
+    int mtp;           // MTP drafts per verify (Qwen 4), 1 to 3 (fewer when many sessions decode together); 0: auto (none where the memory
+                       // is short); -1: no MTP, whose weights are then not loaded
     const char *draft; // a DFlash2 draft (a .safetensors path, its directory or a Hugging Face cache id, such as
-                       // incoai/Qwen4-35B-A3B-DFlash2) in place of MTP: up to 4 sessions decoded together gain up to 16
-                       // tokens a step each (more sessions verify MTP drafts);
+                       // incoai/Qwen4-35B-A3B-DFlash2) in place of MTP, whose weights are then not loaded: up to 8
+                       // sessions decoded together gain up to 16 tokens a step each (more decode without drafts);
                        // NULL: none
 } lisa_config;
 
@@ -75,11 +77,14 @@ int lisa_calls_for(char *t, lisa_call *calls, int max, const char *schemas);
 const char *lisa_reply(int think_off); // the start of an assistant turn, reasoning opened (and closed with think_off)
 
 enum { LISA_STEP = 16 }; // most tokens one session gains in one lisa_decode (accepted drafts + 1)
-enum { LISA_PROMPT_ROWS = 2048 }; // rows of one prompt forward: lisa_append runs longer prompts in pieces of this size
+enum { LISA_PROMPT_ROWS = 2048 }; // most rows of one prompt forward: lisa_append runs longer prompts in pieces (lisa_prompt_rows)
 
 int lisa_load(const lisa_config *c); // map the model and allocate sessions; 0 on success. One model per process.
 const char *lisa_error(void);        // message for the last failure
 int lisa_ctx(void);                  // tokens per session
+int lisa_sessions(void);             // sessions, after lisa_load
+int lisa_prompt_rows(void);          // rows of one prompt forward: LISA_PROMPT_ROWS, or fewer where the memory is short
+size_t lisa_room(void);              // bytes of its memory budget the load left: what lisa_cache_pages may add
 
 int lisa_session(void);              // new empty session id, -1 if none is free
 int lisa_fork(int s);                // new session holding a copy of s (cache and recurrent state), -1 if none is free
@@ -115,7 +120,7 @@ const int *lisa_tokens(int s, int *n); // session s's tokens (its length in *n)
 // wait for it; the next lisa_append_at drops an untaken capture.
 int lisa_append_at(int s, const int *tok, int n, int at, void **data, size_t *bytes);
 int lisa_take_capture(int s, void **data, size_t *bytes);
-// Several sessions' prompts in one forward, as Splash joins the prompts that wait: at most 8, LISA_PROMPT_ROWS tokens in
+// Several sessions' prompts in one forward, as Splash joins the prompts that wait: at most 8, lisa_prompt_rows() tokens in
 // all. at > 0: the session's state after its first `at` tokens stays captured for lisa_take_capture, until the next
 // prompt forward that captures. lisa_joins: whether n tokens of session s can (a DFlash2 draft, more than 16 tokens, a
 // context of at most 2048, not an exact session or one still short of its least length).

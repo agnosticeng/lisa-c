@@ -11,7 +11,8 @@ struct Session S[MAXS];
 int lg_ticket = -1; // the submission that writes the logits rows
 int ns, mtp; // mtp: drafts per verify, 0 auto
 const Model *model;
-int sess_ctx, cap_at[8];
+int sess_ctx, prompt_rows = PROWS, cap_at[8];
+size_t ram_left;
 static char err[256];
 
 int fail(const char *f, ...) { va_list v; va_start(v, f); vsnprintf(err, sizeof err, f, v); va_end(v); return -1; }
@@ -39,6 +40,9 @@ void sampler(int s) {
 const lisa_chat *lisa_info(void) { return model ? model->chat : qwen4.chat; }
 const char *lisa_error(void) { return err; }
 int lisa_ctx(void) { return sess_ctx; }
+int lisa_sessions(void) { return ns; }
+int lisa_prompt_rows(void) { return prompt_rows; }
+size_t lisa_room(void) { return ram_left; }
 
 int lisa_session(void) {
     for (int s = 0; s < ns; s++) if (!S[s].live) {
@@ -90,13 +94,13 @@ int lisa_eog(int tok) { return tok == model->eos || tok == model->eot; }
 // short prompt tiles from 17, its prefill tile from 65), a decode step of each width, and a state restore: no request
 // then waits for a pipeline to be created or for its first-touch pages.
 static int warmup(void) {
-    static const short classes[] = {PROWS, 1, 2, 3, 9, 17, 65};
+    static const short classes[] = {0, 1, 2, 3, 9, 17, 65}; // 0: the most
     static int tok[PROWS];
     int ss[MAXS], out[MAXS * LISA_STEP], nout[MAXS];
     void *d; size_t b;
     for (unsigned c = 0; c < sizeof classes / sizeof *classes; c++) {
-        const int s = lisa_session(), most = sess_ctx / 2;
-        if (s < 0 || lisa_append(s, tok, classes[c] < most ? classes[c] : most)) return -1;
+        const int s = lisa_session(), most = sess_ctx / 2, n = classes[c] ? classes[c] : prompt_rows;
+        if (s < 0 || lisa_append(s, tok, n < most ? n : most)) return -1;
         gpu_idle();
         lisa_free(s);
     }
@@ -127,7 +131,7 @@ int lisa_load(const lisa_config *c) {
     static int loaded, begun;
     if (loaded) return fail("a model is already loaded");
     if (begun) return fail("the last load failed half way: start the program again");
-    ns = c->sessions > 0 ? c->sessions : 1;
+    ns = c->sessions > 0 ? c->sessions : c->sessions < 0 ? -c->sessions : 1;
     if (ns > MAXS) return fail("at most %d sessions", MAXS);
     if (c->mtp < -1 || c->mtp > DEPTH) return fail("mtp is -1 to %d", DEPTH);
     mtp = c->mtp < 0 ? -1 : c->mtp;
@@ -137,7 +141,8 @@ int lisa_load(const lisa_config *c) {
     const int files = gguf_open(c->model ? c->model : qwen4.id);
     begun = 1;
     model = model_of();
-    model->load(files, ns, c->ctx, c->draft);
+    q4_block = mtp < 0 || c->draft ? 0 : mtp ? 1 : 2; // a DFlash2 draft takes the place of the MTP block at every number of sessions
+    ns = model->load(files, ns, c->sessions < 0 && ns > 2 ? 2 : ns, c->ctx, c->draft);
     tok_init();
     fatal_jmp = NULL;
     loaded = 1;

@@ -1,7 +1,7 @@
 // decode_check: through the library API, every session decoded alone must produce the same tokens as when it
 // decodes together with others (MTP drafts and verify rows of several sessions in one step), and reports the
-// aggregate decode speed for each group size. With --draft, a session alone decodes by DFlash2 cycles, 2 to 4 together by
-// a lane each of one cycle, and more by MTP's verify. As Splash's decode, rows are not batch-invariant (the column tile at up to 2 rows, the
+// aggregate decode speed for each group size. With --draft, a session alone decodes by DFlash2 cycles, 2 to 8 together by
+// a lane each of one cycle, and more without drafts. As Splash's decode, rows are not batch-invariant (the column tile at up to 2 rows, the
 // matrix tile from 3; a verify tree's or a plain step's order of sums): where a session's tokens part from its tokens
 // alone, the two tokens must be a near tie there, their logits from the common prefix (an exact session that decodes it
 // a row at a time, a third order of sums) within --tie nats; the rest of that session then goes its own way and is not

@@ -7,6 +7,7 @@
 // index (low 14 bits). A session holds a list of pages and its tables of entries: the page table, the index table, and
 // the MTP block's (its layer as region 0, for the commits). Full pages may be shared; a session writes only from its
 // position on, and a shared page it would write is copied first (../pages.c).
+uint32_t kv_slots;
 static uint32_t mask_words, score_rows; // words of a block mask; rows of scores the scratch holds
 static size_t extent_bytes(void) { return (size_t)pool.extent * natt * (KPL + KPI); }
 void kv_plan(int ctx, int nsess, size_t *unit) {
@@ -18,9 +19,12 @@ void kv_plan(int ctx, int nsess, size_t *unit) {
     // scores the native window's 256 rows' scratch holds
     mask_words = (uint32_t)((ctx + 15) / 4 + 3 + 31) / 32;
     const uint32_t native = (uint32_t)((kvi("qwen4exp.context_length") + 15) / 4 + 3 + 31) / 32, r = 256 * native / mask_words / 8 * 8;
-    score_rows = r < 16 ? 16 : r;
-    unit[PAGE] = pool.table; unit[MASK] = mask_words; unit[SCORE] = (size_t)score_rows * mask_words * 32;
-    unit[POOL] = ((size_t)(nsess + 1) * pool.table + pool.extent - 1) / pool.extent * extent_bytes() + 0x10000; // every session's context and one more's
+    score_rows = r < 16 ? 16 : r < (uint32_t)prompt_rows ? r : (uint32_t)prompt_rows;
+    kv_slots = prompt_rows < PROWS ? PROWS / 8 : 1024; // a prompt's tiles at least
+    unit[WORK] = kv_slots; unit[PAGE] = pool.table; unit[MASK] = mask_words; unit[SCORE] = (size_t)score_rows * mask_words * 32;
+    // every session's context and one more's; where the memory is short, the pages cut or copied on the way alone
+    const size_t spare = prompt_rows < PROWS ? 64 : pool.table;
+    unit[POOL] = (nsess * (size_t)pool.table + spare + pool.extent - 1) / pool.extent * extent_bytes() + 0x10000;
 }
 // A page's parts in host memory: for each region its keys, key scales, values and value scales, then its index slice
 static Part page_part(uint32_t g, int i) {
@@ -98,7 +102,7 @@ static void attend(Layer *L, int r, int T, int listed) {
         for (to = from; to < n; to++) {
             AttLane q = a.q[to];
             const uint32_t t = (q.bound + 7) / 8;
-            if (to > from && slot / 2 + t * q.splits > KW) break;
+            if (to > from && slot / 2 + t * q.splits > kv_slots) break;
             q.first_tile = p.tiles; q.first_slot = slot; p.q[to - from] = q;
             p.tiles += t; slot += t * 2 * q.splits; if (q.splits > most) most = q.splits;
         }

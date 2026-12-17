@@ -63,34 +63,36 @@ enum { PH_BYTES = 9 * 8192 * 4, RING_BYTES = DL * 2 * DRING * 128 * 2 }; // a se
 enum { TTR_L = 256, TRES_L = 32, TLAB_L = 128, TCAL = 160 }; // a lane's tree, outcome, labels and estimates (two slots), in words
 enum { DW_KEPT = 0, DW_TOK = 1, DW_ROW = 20, DW_MOVES = 21, DW_LEN = 22, DW_PATH = 23 }; // dwalk's outcome
 enum { PROWB = 16 * 72, PRING = 4 * TM + 64 * QD }; // a row's 16 PLE table rows (IQ4_NL, 128 values); the ring's rows
-// tokens a page; a page's bytes a layer, its index slice's; a layer's pending keys; workspace stride and slots
-enum { KPT = 32, KPL = 33280, KPI = 2048, KPEND = 3 * 128 * 2, KSTRIDE = 8 * (512 + 1), KW = 1024, KLISTS = TM / 8 + 16, KRECS = TM / 4 + 2 };
+// tokens a page; a page's bytes a layer, its index slice's; a layer's pending keys; a list's stride, lists, records
+enum { KPT = 32, KPL = 33280, KPI = 2048, KPEND = 3 * 128 * 2, KSTRIDE = 8 * (512 + 1), KLISTS = TM / 8 + 16, KRECS = TM / 4 + 2 };
 
-// The buffers. X(name, bytes, unit): bytes a unit, a unit what the load counts (load.c): ONE; GDN, ATT a recurrent or
+// The buffers. X(name, bytes, unit): bytes a unit, a unit what the load counts (load.c): ONE; FWD a row of a
+// prompt forward (prompt_rows), MTP one where the MTP block is loaded, RTE a route of it, QRY an attention query row, WORK an
+// attention workspace slot (kv_slots); GDN, ATT a recurrent or
 // attention layer; DFT when there is a draft (DFN times its intermediate size); SLOT a capture slot, SLOTB its state's
 // bytes, SLOTA its attention layers; LROW a logits row; MASK a block mask's word, SCORE a score; PAGE a page of a session's context, CTX a
 // token of it and 32 more; POOL the key/value pool's bytes. Half floats where the name says bf16.
-enum { ONE, GDN, ATT, DFT, DFN, SLOT, SLOTB, SLOTA, LROW, MASK, SCORE, PAGE, CTX, POOL, UNITS };
+enum { ONE, FWD, MTP, RTE, QRY, WORK, GDN, ATT, DFT, DFN, SLOT, SLOTB, SLOTA, LROW, MASK, SCORE, PAGE, CTX, POOL, UNITS };
 #define BUFFERS(X) \
     /* the forward: residual streams of the trunk and of the MTP block, embedding streams, a block's mixed input, packed projections, mixer output, block output (bf16), zeros */ \
-    X(res, TM * 4 * D * 4, ONE) X(mres, TM * 4 * D * 4, ONE) X(xn, TM * 4 * D * 4, ONE) X(mixb, TM * D * 2, ONE) X(qkvz, TM * 12544 * 2, ONE) X(goh, TM * 4096 * 2, ONE) X(brb, TM * D * 2, ONE) X(zb, TM * D * 2, ONE) \
+    X(res, 4 * D * 4, FWD) X(mres, 4 * D * 4, MTP) X(xn, 4 * D * 4, FWD) X(mixb, D * 2, FWD) X(qkvz, 12544 * 2, FWD) X(goh, 4096 * 2, FWD) X(brb, D * 2, FWD) X(zb, D * 2, FWD) \
     /* the hyper mix: normalized streams (bf16), injection weights, the split norm's partials and counters, low rank (bf16) */ \
-    X(nrm, TM * 4 * D * 2, ONE) X(hw, TM * 4 * 4, ONE) X(hpart, 64 * 16 * 4, ONE) X(hcnt, 64 * 4, ONE) X(low, TM * 256 * 2, ONE) \
+    X(nrm, 4 * D * 2, FWD) X(hw, TM * 4 * 4, ONE) X(hpart, 64 * 16 * 4, ONE) X(hcnt, 64 * 4, ONE) X(low, 256 * 2, FWD) \
     /* the experts: scores, routes, their weights; expert tiles, tile count, grouped routes, route rows; expert slots, slot table, scales, lane rows, a verify's; gathered rows, intermediate and output rows (bf16) */ \
-    X(sco, TM * 256 * 4, ONE) X(msel, TM * 9 * 4, ONE) X(rwt, TM * 9 * 4, ONE) X(tdesc, 3 * (TM * 9 + 256) * 4, ONE) X(tcnt, (23 + 600 * 33) * 4, ONE) X(grt, (TM * 9 + 16) * 4, ONE) X(rrow, TM * 9 * 4, ONE) \
+    X(sco, 256 * 4, FWD) X(msel, TM * 9 * 4, ONE) X(rwt, TM * 9 * 4, ONE) X(tdesc, 3 * (TM * 9 + 256) * 4, ONE) X(tcnt, (23 + 600 * 33) * 4, ONE) X(grt, (TM * 9 + 16) * 4, ONE) X(rrow, TM * 9 * 4, ONE) \
     X(eslot, 256 * 4, ONE) X(slots, 256 * 4, ONE) X(escale, 3 * 256 * 4, ONE) X(lrows, 2 * (TM + 1) * 4, ONE) X(vlrows, 2 * MAXL * 4, ONE) \
-    X(xs, (TM * 9 + 32) * D * 4, ONE) X(inter, (TM * 9 + 32) * 512 * 2, ONE) X(eout, (TM * 9 + 32) * D * 2, ONE) \
+    X(xs, D * 2, RTE) X(inter, 512 * 2, RTE) X(eout, D * 2, RTE) \
     /* the PLE: gathered table rows (a ring), in bf16, keys, values, gated values, convolution inputs (bf16), per-row histories of a verify, hash constants */ \
-    X(prow, PRING * PROWB, ONE) X(pe, TM * D * 2, ONE) X(pkey, TM * 4 * D * 2, ONE) X(pval, TM * D * 2, ONE) X(pg, TM * 4 * D * 4, ONE) X(pn, TM * 4 * D * 2, ONE) X(psnap, QS * PH_BYTES, ONE) X(hc, 35 * 8, ONE) \
+    X(prow, PRING * PROWB, ONE) X(pe, D * 2, FWD) X(pkey, 4 * D * 2, FWD) X(pval, D * 2, FWD) X(pg, 4 * D * 4, FWD) X(pn, 4 * D * 2, FWD) X(psnap, QD * PH_BYTES, ONE) X(hc, 35 * 8, ONE) \
     /* Splash's GDN mixer weights in its row order (gdn_load), fold masks, a prompt's runs */ \
-    X(gcw, 8192 * 4 * 2, GDN) X(gssa, 32 * 4, GDN) X(gdtb, 32 * 2, GDN) X(gmask, 64 * 4, ONE) X(gdp, TM * (2048 * 2 + 4096 + 64) * 4, ONE) \
+    X(gcw, 8192 * 4 * 2, GDN) X(gssa, 32 * 4, GDN) X(gdtb, 32 * 2, GDN) X(gmask, 64 * 4, ONE) X(gdp, (2048 * 2 + 4096 + 64) * 4, FWD) \
     /* attention and its indexer (kv_*): RoPE tables, positions, frequencies; indexer queries and keys, normed queries, pending-block keys (bf16: prompts', a decode step's), pooled blocks, scores, masks, lists; workspace, partials */ \
-    X(rcos, TM * 32 * 4, ONE) X(rsin, TM * 32 * 4, ONE) X(krpos, 64 * TM * 12, ONE) X(ropf, 32 * 4, ONE) X(qh, (TM + 8) * 16 * 256 * 2, ONE) \
-    X(ixr, TM * 128 * 4, ONE) X(ixq, TM * 512 * 4, ONE) X(qsq, TM * 512 * 2, ONE) X(qsp, TM * 256, ONE) X(qsk, QS * 256, ATT) X(qsb, QS * 256, ATT) \
-    X(score, 4, SCORE) X(kmask, TM * 4, MASK) X(krm, QS * 4, ONE) X(klist, KLISTS * KSTRIDE * 4, ONE) X(kcnt, KLISTS * 4, ONE) X(apw, KW * 128 * 256 * 4, ONE) X(aps, KW * 128 * 2 * 4, ONE) \
+    X(rcos, TM * 32 * 4, ONE) X(rsin, TM * 32 * 4, ONE) X(krpos, 64 * TM * 12, ONE) X(ropf, 32 * 4, ONE) X(qh, 16 * 256 * 2, QRY) \
+    X(ixr, 128 * 4, FWD) X(ixq, 512 * 4, FWD) X(qsq, 512 * 2, FWD) X(qsp, 256, FWD) X(qsk, QS * 256, ATT) X(qsb, QS * 256, ATT) \
+    X(score, 4, SCORE) X(kmask, TM * 4, MASK) X(krm, QS * 4, ONE) X(klist, KLISTS * KSTRIDE * 4, ONE) X(kcnt, KLISTS * 4, ONE) X(apw, 128 * 256 * 4, WORK) X(aps, 128 * 2 * 4, WORK) \
     X(kpath, 64 * 2 * 32, ONE) X(krec, 64 * KRECS * 16, ATT) X(pool, 1, POOL) \
     /* the heads: logits, picks, each session's sampler, the greedy pick's partials; MTP: paired inputs, in bf16, residual rows of two steps, copied rows' ids */ \
-    X(lg, NV * 4, LROW) X(vout, QS * 4, ONE) X(smp, GSES * 8 * 4, ONE) X(pkp, QS * 32 * 4, ONE) X(cat, TM * 4 * 2 * D * 4, ONE) X(catb, 64 * 2 * D * 2, ONE) X(hrow, 2 * QD * 4 * D * 4, ONE) X(hids, 16 * 64 * 4, ONE) \
+    X(lg, NV * 4, LROW) X(vout, QS * 4, ONE) X(smp, GSES * 8 * 4, ONE) X(pkp, QS * 32 * 4, ONE) X(cat, 4 * 2 * D * 4, MTP) X(catb, 64 * 2 * D * 2, ONE) X(hrow, 2 * QD * 4 * D * 4, ONE) X(hids, 16 * 64 * 4, ONE) \
     /* states captured inside a prompt forward (cap_at): a GDN cell, the PLE history, the draft ring; their pending keys */ \
     X(cap, 1, SLOTB) X(capp, KPEND, SLOTA) \
     /* the draft's context: captured hidden rows, in bf16, projected, normed, in bf16, keys and values; kept rows' ids */ \
@@ -147,6 +149,7 @@ void layer(int l, int T);
 // kv.c. A forward's lanes in the trunk (0) and the MTP block (1), kept for the commit of their paths: the rows a lane
 // holds at most, its first position, its last kept row
 extern struct KvCommit { int n, cap; Lane lane[MAXL]; uint32_t anchor[MAXL], bound[MAXL], keep[MAXL]; uint64_t rows; } kcv[2];
+extern uint32_t kv_slots; // the attention workspace's slots: lanes that do not fit it together run apart
 void kv_plan(int ctx, int nsess, size_t *unit); // the units its buffers count (PAGE, MASK, SCORE, POOL)
 void kv_init(int nsess, size_t pool);
 void kv_start(int g, int T);
@@ -182,5 +185,5 @@ void q4_hold(void);
 void q4_unhold(void);
 
 // load.c
-void q4_load(int files, int nsess, int ctx, const char *draft);
+int q4_load(int files, int nsess, int least, int ctx, const char *draft);
 extern const lisa_chat q4_chat;

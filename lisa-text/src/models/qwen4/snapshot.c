@@ -90,6 +90,6 @@ void q4_restore(int s, int row) {
 }
 const char *q4_identity(void) { // with Splash's GDN cells
     static char id[128];
-    snprintf(id, sizeof id, "qwen4exp %zu %zu paged int8 kv pages last%s int8 states last, gdn cells", fsz[0], fmap[1] ? fsz[1] : 0, q4_dflash ? " dflash ring" : "");
+    snprintf(id, sizeof id, "qwen4exp %zu %zu paged int8 kv pages last%s%s int8 states last, gdn cells", fsz[0], fmap[1] ? fsz[1] : 0, q4_dflash ? " dflash ring" : "", q4_block || q4_dflash ? "" : " no mtp");
     return id;
 }

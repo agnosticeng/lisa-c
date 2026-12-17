@@ -108,8 +108,24 @@ make release               # build/release/liblisa-text.a and build/LisaText.xcf
 | `--depth` | MTP drafts per verify: `auto` (default) or 0 to 3 |
 | `--draft` | A DFlash2 draft in place of MTP: a Hugging Face cache id (`incoai/Qwen4-35B-A3B-DFlash2`), a directory or a `.safetensors` path |
 
-The RAM budget is physical RAM minus 8 GiB, less the weights. Each session owns its recurrent states, its
-key/value pages and its QSA keys.
+The RAM budget is physical RAM minus 8 GiB, and at most what macOS lets the GPU hold (`recommendedMaxWorkingSetSize`;
+`sudo sysctl iogpu.wired_limit_mb=<MiB>` raises it until the next start). Each session owns its recurrent states, its
+key/value pages and its QSA keys (about 12 KB a token). Where Qwen 4 does not fit as asked, the load (`plan`, `load.c`) runs prompts 1024 or
+512 rows a forward in place of 2048, and then leaves out the MTP block; each time it first lowers what the caller left
+open, the sessions (`lisa_config.sessions` below 0) and the context. What the defaults give with `UD-Q4_K_M` and MTP,
+computed on a 128 GB Mac with the budget of a smaller one (`LISA_RAM=<GiB>` in a checks build, which takes the GPU's limit
+as three quarters of the RAM), not measured on such Macs:
+
+| RAM | `lisa run` | `lisa code` | `lisa serve` | Rows a prompt forward |
+|---|---|---|---|---|
+| 32 GB | 87,808 tokens | 2 sessions of 35,584 | 2 of 35,584 | 1024 |
+| 36 GB | 131,072 | 4 of 50,688 | 4 of 50,688 | 2048 |
+| 48 GB | 131,072 | 12 of 65,536 | 6 of 131,072 | 2048 |
+| 64 GB | 131,072 | 18 of 65,536 | 8 of 131,072 | 2048 |
+
+Narrower forwards cost prompt speed: on an M5 Max a prompt of 7,229 tokens runs at about 5,000 tokens/s with 2048 rows,
+3,000 with 1024 and 2,200 with 512. The output is the same. The vision file's memory (about 1 GB, at the first image) is
+not in the budget.
 
 ## Design
 
@@ -128,13 +144,14 @@ sharded block selection for long contexts (`block_indexer_select_hist` and the k
 - **Weights:** both GGUF shards are mapped. At load every quantized projection is re-tiled into Splash's GGUF image
   (`repack`: codes and block metadata per 64 rows, so a lane's loads are contiguous), which is what every tile reads.
   The first shard's remaining tensors (about 1 GB: the token embedding, norms, routers, float projections) are copied
-  to scratch and the shard then leaves the GPU's residency set (`relocate`, `gpu_file_drop`), so its 22 GB are not
-  wired twice. The PLE table (11.5 GB, the second shard) is not wired either: a forward reads 16 of its rows per
-  token, which the host gathers from the mapped file into scratch when the forward's submission is queued
+  to scratch. The images are made from windows of about 512 MB of the shard, mapped for the GPU one at a time (`images`),
+  so the weights are never in its memory twice, and lie in buffers of at most 4 GB: one for all would be past the largest
+  buffer Metal gives a 32 GB Mac. With a DFlash2 draft, or `--depth 0`, the MTP block's weights (0.6 GB) are not loaded.
+  The PLE table (11.5 GB, the second shard) is not wired either: a forward reads 16 of its rows per token, which the host gathers from the mapped file into scratch when the forward's submission is queued
   (`ple_gather`, a `gpu_precommit` job: every earlier submission has completed by then, so the tokens the GPU picked
   or a tree laid are there). Resident memory is the images and the sessions: 39 GB wired for one session of the
   default context on a 128 GB machine, against 73 GB with both files resident. The files' pages stay in the page cache, which the system may reclaim; the table's
-  are read ahead at load.
+  are read ahead at load, where the budget leaves room for them.
 - **Dispatch:** kernels take raw GPU addresses. Every dispatch of a forward carries a row table: the session and
   position of each row, so one forward can mix sessions (up to 8 lanes of 16 rows each, Splash's ABI).
   Dispatches go to one serial encoder per submission: each sees what the ones before it wrote. A residency heartbeat

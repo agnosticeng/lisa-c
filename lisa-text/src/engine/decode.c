@@ -16,7 +16,7 @@ static void timed(double t, int n) {
     before.n = 0;
 }
 static int depth(int n, const int *sess) {
-    int top = mtp < 0 || !model->mtp ? 0 : mtp ? mtp : DEPTH, best = 0; double most = 0;
+    int top = mtp < 0 || !drafts() ? 0 : mtp ? mtp : DEPTH, best = 0; double most = 0;
     while (top && (n > LANES || n * (top + 1) > VROWS)) top--;
     if (mtp) return top;
     for (int d = 0; d <= top; d++) {
@@ -152,7 +152,7 @@ int lisa_decode(int n, const int *sess, const lisa_sampler *smp, int *out, int *
         exact |= s->exact;
     }
     if (q4_dflash && !exact && cycle_fits(n, sess)) { drop(); lg_none(); return cycle(n, sess, out, nout); }
-    // an exact session decodes without drafts; more sessions than a cycle's lanes verify MTP's
+    // an exact session decodes without drafts, as do more sessions than a cycle has lanes
     d = exact || (q4_dflash && n == 1) ? 0 : depth(n, sess);
     for (int i = 0; i < n; i++) if (S[sess[i]].len + d + 4 > sess_ctx) return fail("context full (%d of %d tokens)", S[sess[i]].len, sess_ctx);
     if (!d) { before.t = t; before.n = n; before.d = 0; return plain(n, sess, out, nout); }

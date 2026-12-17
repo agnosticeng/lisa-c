@@ -26,14 +26,16 @@ completions, 2048 when none runs), then one engine step for every running comple
 next turn of the same conversation prefills only its new tokens (`usage.prompt_tokens_details.cached_tokens`). A prompt of 1024 tokens or
 more also keeps a checkpoint at a 512-token boundary at least 256 tokens before its end, so another question under the same document
 prefills only its tail: the recurrent layers' state cannot be cut back, so only a kept position can be resumed.
-`--sessions` bounds running requests plus cached prompts. Every kept prompt of 1024 tokens or more is also written to disk as a session
+`--sessions` bounds running requests plus cached prompts (default 8, or as many as the memory holds; a request past them gets a 503).
+Where the defaults take all the memory for contexts, `--cache-memory` defaults to what is left, which may be nothing: a shorter `--ctx`
+with fewer `--sessions` leaves room for it. Every kept prompt of 1024 tokens or more is also written to disk as a session
 snapshot (`--disk-cache-dir`, default `~/.lisa/cache`; about 64 MiB plus 13 KiB a token), so it outlives its session and the server: a
 later prompt that starts with it restores it instead of prefilling. The oldest snapshots go past `--disk-cache` GiB (default 32; 0 turns
 the disk tier off).
 
 Sampling runs in the engine, on the GPU, with MTP drafts. Constraints, logprobs, penalties and `logit_bias` read the logits and pick
 each token in the server (`lisa_exact`), without drafts. `--draft incoai/Qwen4-35B-A3B-DFlash2` (a Hugging Face cache id or a
-directory) drafts with that DFlash2 draft in place of MTP: a request gains up to 16 tokens a step, alone or with up to 3 others (more requests at once verify MTP drafts instead), and prompts process
+directory) drafts with that DFlash2 draft in place of MTP: a request gains up to 16 tokens a step, alone or with up to 7 others (more requests at once decode without drafts), and prompts process
 faster (no MTP pass). The output is the same either way.
 
 A stream sends its first token as soon as its prompt is in (`lisa_next`, the pending pick), before the first step drafts past it.

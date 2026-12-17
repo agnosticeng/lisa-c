@@ -10,6 +10,7 @@ struct Checks {
     int rows;           // LISA_TREEN=N: every lane verifies N rows a cycle, whatever the costs say (0: off)
     int notable;        // LISA_NOTABLE: no step cost tables; a cycle takes a draft's block a lane
     int nostepcache;    // LISA_NOSTEPCACHE: the tables are measured at every start, and not kept
+    int ram;            // LISA_RAM=GIB: the budget of a Mac of that much memory (its GPU limit taken as three quarters), to check what fits it
     const char *dlist;  // LISA_DLIST=FILE: every dispatch in order (Splash's --dispatch-list)
     const char *vlog;   // LISA_VLOG=FILE: every kept verify row's logits
     const char *force;  // LISA_FORCE=FILE: the token ids the walks follow, in place of the target's picks

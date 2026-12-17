@@ -15,7 +15,9 @@ typedef struct {
     int mtp;               // it has an MTP block, which drafts
     // The weights of the open GGUF (`files` files) and nsess sessions of ctx tokens (0: the model's choice, or fewer if
     // the RAM budget allows less), which sets sess_ctx; draft: a DFlash2 draft's checkpoint, or NULL.
-    void (*load)(int files, int nsess, int ctx, const char *draft);
+    // least: the sessions it may come down to, and then to a shorter context, where nsess of ctx do not fit. Returns the
+    // sessions.
+    int (*load)(int files, int nsess, int least, int ctx, const char *draft);
     void (*clear)(int s);              // empty session s's state
     void (*copy)(int d, int s, int n); // session s's state for its first n tokens into session d (the GPU must be idle)
     // Encodes into the open submission, on the rows of the current row table (rows, rows_seq). out: 0 no logits, 1 the
@@ -45,11 +47,15 @@ typedef struct {
 } Model;
 extern const Model qwen4, lfm3, *model; // model: the loaded one
 extern int sess_ctx; // tokens per session
+extern int prompt_rows; // rows of a prompt forward at most: PROWS, or fewer where the load had to save memory
 // Splash's capture of a state inside a prompt forward: cap_at[k] > 0 makes the next prompt forward (more than DROWS rows)
 // keep, in slot k, its k-th session's recurrent states after that session's row cap_at[k] - 1.
 extern int cap_at[8];
 static inline uint64_t at_session(uint64_t buffer, int s) { return buffer + (uint64_t)s * sess_stride; }
-size_t ram_room(int files); // the bytes a load may take: the RAM (physical - 8 GiB) the mapped weights leave; iOS: what it allows the app
+// The bytes a load may take: the RAM less 8 GiB for the system and the programs, within what the GPU may hold, less the
+// `mapped` bytes of weights that stay in memory beside them; iOS: what it allows the app
+size_t ram_room(size_t mapped);
+extern size_t ram_left; // what the load left of it
 
 // head.c: a target head's logits and picks. The model sets H at its load: session 0's tokens, the sessions' samplers (8
 // words each, GSES), the logits rows, the picks of out 3 and the greedy pick's partials (32 words a row); vocabulary.

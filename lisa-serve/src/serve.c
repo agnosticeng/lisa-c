@@ -63,16 +63,16 @@ static int parse(int argc, char **argv, lisa_config *cfg, const char **host, int
             fputs("usage: lisa serve [-m model] [--host addr] [--port n] [--ctx tokens] [--sessions n] [--name id]\n"
                   "                  [--draft dflash2] [--cache-memory GiB] [--disk-cache GiB] [--disk-cache-dir dir]\n"
                   "  OpenAI-compatible: POST /v1/chat/completions, GET /v1/models, GET /health\n"
-                  "  --sessions        engine sessions: requests that run at once (default 8)\n"
+                  "  --sessions        engine sessions: requests that run at once (default 8, fewer where the memory is short)\n"
                   "  --draft           a DFlash2 draft in place of MTP (a Hugging Face id such as\n"
                   "                    incoai/Qwen4-35B-A3B-DFlash2, or a directory): a lone request decodes faster\n"
-                  "  --cache-memory    GiB of cached prompt states kept in memory (default 8; 0: none)\n"
+                  "  --cache-memory    GiB of cached prompt states kept in memory (default 8, less where the memory is short; 0: none)\n"
                   "  --disk-cache      GiB of cached states kept on disk once they leave memory (default 32; 0: none)\n"
                   "  --disk-cache-dir  where they are (default ~/.lisa/cache)\n", stderr);
             return -1;
         }
     }
-    if (!cfg->sessions) cfg->sessions = 8;
+    if (!cfg->sessions) cfg->sessions = -8; // at most
     return 0;
 }
 
@@ -96,6 +96,7 @@ int MAIN(int argc, char **argv) {
     if (parse(argc, argv, &cfg, &host, &port)) return 2;
     signal(SIGPIPE, SIG_IGN);
     if (lisa_load(&cfg)) die("cannot load the model: %s", lisa_error());
+    if (mem_max < 0) mem_max = lisa_room() < (size_t)8 << 30 ? (long)lisa_room() : 8l << 30;
     lisa_cache_pages((size_t)mem_max, reclaim); // the cached states' pages, past the sessions', within the same budget
     chat = lisa_info();
     vocab_init();
@@ -106,7 +107,7 @@ int MAIN(int argc, char **argv) {
     }
     const int ls = listener(host, port);
     fprintf(stderr, "lisa serve: %s on http://%s:%d/v1 (model id \"%s\", %d tokens per session, %d sessions)\n", chat->name,
-            host, port, model_id, lisa_ctx(), cfg.sessions);
+            host, port, model_id, lisa_ctx(), lisa_sessions());
     srand((unsigned)time(NULL));
     const int sstat = getenv("LISA_SSTAT") != NULL; // a check: where the loop's time goes, a line a pass that runs the model
     for (;;) {
