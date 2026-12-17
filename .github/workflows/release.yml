@@ -3,7 +3,7 @@
 #   lisa-cli-v*     the lisa command (code, serve, run, image), LICENSE and NOTICE
 #   lisa-text-v*    liblisa-text.dylib (for an app that loads the engine at run time), liblisa-text.a (to link) and their
 #                   interface lisa.h, LICENSE and NOTICE; LisaText.xcframework, for macOS and iOS
-#   lisa-image-v*   the same for images from prompts: liblisa-image, lisa-image.h, LisaImage.xcframework (macOS alone)
+#   lisa-image-v*   the same for images from prompts: liblisa-image, lisa-image.h, LisaImage.xcframework, for macOS and iOS
 # The archive is <tag>-macos-arm64.tar.gz, the XCFramework <tag>.xcframework.zip; SHA256SUMS holds their checksums.
 # README.md says which packages a change releases.
 # (Up to v0.0.6 one tag released the three together.)
