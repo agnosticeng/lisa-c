@@ -1,6 +1,6 @@
-// kpack: packs the kernels' Metal sources for embedding. Usage: kpack names out.min out.lzma src/kernels/...
+// kpack: packs the kernels' Metal sources for embedding. Usage: kpack names out.min out.lzma src/kernels/metal/...
 // A path is looked up in this project, then in lisa-text and lisa-image, which add their own kernels to the shared ones.
-// out.min is the bundle src/metal/metal.m reads (kept for inspection), out.lzma its size as 8 little-endian bytes, then
+// out.min is the bundle src/backends/metal/metal.m reads (kept for inspection), out.lzma its size as 8 little-endian bytes, then
 // its LZMA stream. The bundle: the headers, then the units given, each as "\1name", the headers it needs in the order it
 // needs them, each the character '!' + its place in the bundle, a line break, then its text without its includes.
 //
@@ -172,8 +172,8 @@ int main(int argc, char **argv) {
         if ((f->path[len - 1] == 'l') != units) continue; // .metal
         f->place = place++;
         min[m++] = 1;
-        if (units) { // the unit's name, without kernels/ and .metal
-            m += (size_t)sprintf(min + m, "%.*s ", (int)len - 14, f->path + 8);
+        if (units) { // the unit's name, without kernels/metal/ and .metal
+            m += (size_t)sprintf(min + m, "%.*s ", (int)len - 20, f->path + 14);
             for (int d = 0; d < f->ndep - 1; d++) min[m++] = (char)('!' + files[f->deps[d]].place);
         }
         min[m++] = '\n';

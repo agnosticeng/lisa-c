@@ -1,0 +1,25 @@
+// lisa's, for AMD cards (HSA): the experts kept in the card's memory (models/qwen4/experts.c).
+#include "kernels/amd/common/prelude.h"
+
+// Experts trade places (experts.c). p0 trades: two rows of the chunk tables, whose plane `region` of `bytes` bytes (a
+// multiple of 4) trade their bytes, 64 KB a threadgroup of 128. Grid pieces x trades; then a thread group an expert for its rows.
+struct ExpertTrade { ulong a, b; uint bytes, region; };
+KERNEL experts_trade(const __constant A &a) {
+  const uint2 g = group_position<uint2>(); const uint ti = thread_index_in_group<uint>(); LAUNCH;
+    const ExpertTrade t = P(const ExpertTrade, 0)[g.y];
+    global uint *x = (global uint *)((global const ulong *)t.a)[t.region], *y = (global uint *)((global const ulong *)t.b)[t.region];
+    const uint words = t.bytes / 4, end = min(words, (g.x + 1) * 16384);
+    for (uint i = g.x * 16384 + ti * 4; i < end; i += 512) for (uint k = i; k < min(i + 4, end); k++) { const uint v = x[k]; x[k] = y[k]; y[k] = v; }
+}
+KERNEL experts_trade_rows(const __constant A &a) {
+  const uint g = group_position<uint>(); const uint ti = thread_index_in_group<uint>(); LAUNCH;
+    const ExpertTrade t = P(const ExpertTrade, 0)[g * 9];
+    if (ti < 9) { global ulong *x = (global ulong *)t.a + ti, *y = (global ulong *)t.b + ti; const ulong v = *x; *x = *y; *y = v; }
+}
+// The routes of rows i2 on of the layers i3 on (p0: i0 words a layer, 9 a row, the last the shared slice's), a byte each into p1, i1 layers a row. Grid rows x layers.
+KERNEL experts_log(const __constant A &a) {
+  const uint2 g = group_position<uint2>(); const uint ti = thread_index_in_group<uint>(); LAUNCH;
+    if (ti >= 2) return;
+    global const uint *r = P(const uint, 0) + g.y * a.i[0] + (g.x + a.i[2]) * 9 + ti * 4;
+    P(uint, 1)[(g.x * a.i[1] + g.y + a.i[3]) * 2 + ti] = r[0] | r[1] << 8 | r[2] << 16 | r[3] << 24;
+}

@@ -8,6 +8,10 @@ CODE = $(addprefix ../lisa-code/src/,agent.c tools.c)
 HDR = $(wildcard src/*.h src/ui/*.h ../lisa-code/src/*.h) ../lisa-text/include/lisa.h
 ENGINE = ../lisa-text/tests/stub.c ../lisa-text/src/chat.c
 CFLAGS = -O2 -Wall -fno-common -Wextra -Wno-unused-parameter -I../lisa-text/include -Isrc
+ifeq ($(shell uname),Linux)
+CFLAGS += -D_GNU_SOURCE
+LIBS = -lm
+endif
 OUT = build/stub
 
 bin: $(OUT)/lisa
@@ -16,11 +20,11 @@ $(OUT)/lisa: src/lisa.c src/util.c $(UI) $(CODE) ../lisa-code/src/main.c ../lisa
 	@mkdir -p $(OUT)/obj
 	clang $(CFLAGS) -DMAIN=code_main -c ../lisa-code/src/main.c -o $(OUT)/obj/code.o
 	clang $(CFLAGS) -I../lisa-serve/src -DMAIN=serve_main -c ../lisa-serve/src/serve.c -o $(OUT)/obj/serve.o
-	clang $(CFLAGS) src/lisa.c src/util.c $(UI) $(CODE) $(OUT)/obj/code.o $(OUT)/obj/serve.o $(SERVE) tests/run_main.c $(ENGINE) -o $@
+	clang $(CFLAGS) src/lisa.c src/util.c $(UI) $(CODE) $(OUT)/obj/code.o $(OUT)/obj/serve.o $(SERVE) tests/run_main.c $(ENGINE) $(LIBS) -o $@
 
 $(OUT)/text-test: tests/text.c src/util.c $(UI) $(HDR) Makefile
 	@mkdir -p $(OUT)
-	clang $(CFLAGS) tests/text.c src/util.c $(UI) -o $@
+	clang $(CFLAGS) tests/text.c src/util.c $(UI) $(LIBS) -o $@
 
 test: bin $(OUT)/text-test
 	$(OUT)/text-test

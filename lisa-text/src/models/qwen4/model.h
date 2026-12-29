@@ -62,7 +62,7 @@ enum { GC_LAYER = 3 * 8192 * 2, GR_LAYER = 32 * 16384 * 4, GT_LAYER = 461824 };
 enum { PH_BYTES = 9 * 8192 * 4, RING_BYTES = DL * 2 * DRING * 128 * 2 }; // a session's PLE history; its draft ring's keys or values
 enum { TTR_L = 256, TRES_L = 32, TLAB_L = 128, TCAL = 160 }; // a lane's tree, outcome, labels and estimates (two slots), in words
 enum { DW_KEPT = 0, DW_TOK = 1, DW_ROW = 20, DW_MOVES = 21, DW_LEN = 22, DW_PATH = 23 }; // dwalk's outcome
-enum { PROWB = 16 * 72, PRING = 4 * TM + 64 * QD }; // a row's 16 PLE table rows (IQ4_NL, 128 values); the ring's rows
+enum { PROWB = 16 * 256, PRING = 4 * TM + 64 * QD }; // a row's 16 PLE table rows at most (128 values: 72 bytes in IQ4_NL, 136 in Q8_0, 256 in bf16); the ring's rows
 // tokens a page; a page's bytes a layer, its index slice's; a layer's pending keys; a list's stride, lists, records
 enum { KPT = 32, KPL = 33280, KPI = 2048, KPEND = 3 * 128 * 2, KSTRIDE = 8 * (512 + 1), KLISTS = TM / 8 + 16, KRECS = TM / 4 + 2 };
 
@@ -73,6 +73,7 @@ enum { KPT = 32, KPL = 33280, KPI = 2048, KPEND = 3 * 128 * 2, KSTRIDE = 8 * (51
 // bytes, SLOTA its attention layers; LROW a logits row; MASK a block mask's word, SCORE a score; PAGE a page of a session's context, CTX a
 // token of it and 32 more; POOL the key/value pool's bytes. Half floats where the name says bf16.
 enum { ONE, FWD, MTP, RTE, QRY, WORK, GDN, ATT, DFT, DFN, SLOT, SLOTB, SLOTA, LROW, MASK, SCORE, PAGE, CTX, POOL, UNITS };
+enum { XJOB_BYTES = 16 * 64 * 9 * 24, XLOG_BYTES = 8 * 64 * NL * 8 }; // experts.c
 #define BUFFERS(X) \
     /* the forward: residual streams of the trunk and of the MTP block, embedding streams, a block's mixed input, packed projections, mixer output, block output (bf16), zeros */ \
     X(res, 4 * D * 4, FWD) X(mres, 4 * D * 4, MTP) X(xn, 4 * D * 4, FWD) X(mixb, D * 2, FWD) X(qkvz, 12544 * 2, FWD) X(goh, 4096 * 2, FWD) X(brb, D * 2, FWD) X(zb, D * 2, FWD) \
@@ -81,6 +82,8 @@ enum { ONE, FWD, MTP, RTE, QRY, WORK, GDN, ATT, DFT, DFN, SLOT, SLOTB, SLOTA, LR
     /* the experts: scores, routes, their weights; expert tiles, tile count, grouped routes, route rows; expert slots, slot table, scales, lane rows, a verify's; gathered rows, intermediate and output rows (bf16) */ \
     X(sco, 256 * 4, FWD) X(msel, TM * 9 * 4, ONE) X(rwt, TM * 9 * 4, ONE) X(tdesc, 3 * (TM * 9 + 256) * 4, ONE) X(tcnt, (23 + 600 * 33) * 4, ONE) X(grt, (TM * 9 + 16) * 4, ONE) X(rrow, TM * 9 * 4, ONE) \
     X(eslot, 256 * 4, ONE) X(slots, 256 * 4, ONE) X(escale, 3 * 256 * 4, ONE) X(lrows, 2 * (TM + 1) * 4, ONE) X(vlrows, 2 * MAXL * 4, ONE) \
+    /* the experts a card keeps (experts_*): a decode step's routes by layer, its forwards' logs, trades */ \
+    X(xpick, NL * 64 * 36, ONE) X(xlog, XLOG_BYTES, ONE) X(xjob, XJOB_BYTES, ONE) \
     X(xs, D * 2, RTE) X(inter, 512 * 2, RTE) X(eout, D * 2, RTE) \
     /* the PLE: gathered table rows (a ring), in bf16, keys, values, gated values, convolution inputs (bf16), per-row histories of a verify, hash constants */ \
     X(prow, PRING * PROWB, ONE) X(pe, D * 2, FWD) X(pkey, 4 * D * 2, FWD) X(pval, D * 2, FWD) X(pg, 4 * D * 4, FWD) X(pn, 4 * D * 2, FWD) X(psnap, QD * PH_BYTES, ONE) X(hc, 35 * 8, ONE) \
@@ -136,9 +139,35 @@ extern struct Verify { int n, T, cap; Lane lane[MAXL]; int anchor[MAXL]; uint64_
 // ple.c
 extern int ple_after;
 void ple(int T);
+#ifdef __linux__
+void ple_warm(void); // the table into the page cache, behind the load
+#endif
 
 // qwen4.c
 extern int q4_verifying; // q4_verify's forward runs
+
+// experts.c: the experts in the card's memory follow the routes (HSA); elsewhere the GPU's memory holds them all
+#ifdef __linux__
+enum { EXPERT_CHUNK = 1 }; // the slots of a chunk of the table
+void experts_load(int layers);
+void experts_reset(void);
+void experts_report(void);
+void experts_hold(void);
+void experts_unhold(void);
+void experts_start(void);
+uint64_t experts_routes(int l, int T);
+void experts_routed(int l, int T);
+void experts_end(int T);
+#else
+enum { EXPERT_CHUNK = 256 };
+#define experts_reset() (void)0
+#define experts_hold() (void)0
+#define experts_unhold() (void)0
+#define experts_start() (void)0
+#define experts_routes(l, T) G.msel
+#define experts_routed(l, T) (void)0
+#define experts_end(T) (void)0
+#endif
 
 // blocks.c
 void mix(uint64_t res, const Ten *norm, const Ten *down, const Ten *up, int T, int head);
@@ -151,6 +180,7 @@ void layer(int l, int T);
 extern struct KvCommit { int n, cap; Lane lane[MAXL]; uint32_t anchor[MAXL], bound[MAXL], keep[MAXL]; uint64_t rows; } kcv[2];
 extern uint32_t kv_slots; // the attention workspace's slots: lanes that do not fit it together run apart
 void kv_plan(int ctx, int nsess, size_t *unit); // the units its buffers count (PAGE, MASK, SCORE, POOL)
+extern size_t kv_later; // and the bytes the pool may still grow by, extent by extent
 void kv_init(int nsess, size_t pool);
 void kv_start(int g, int T);
 void attention(Layer *L, int T);

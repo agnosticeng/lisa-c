@@ -1,0 +1,70 @@
+// lisa's, for AMD cards (HSA): the experts' routes of a decode step.
+#include "kernels/amd/common/steps.h"
+#include "kernels/amd/experts/moe.clcpp"
+
+// A decode step's router, selection and grouping (at most 4 rows, a BF16 router) in one dispatch
+// (steps.h). 32 threadgroups of 256 threads, eight experts' scores each, a simdgroup an expert, and one
+// for the shared slice's gate; the first then selects each row's routes and groups them.
+struct MoeRouteGroupParams {
+  MoeRouteParams route;
+  MoeGroupParams group;
+};
+KERNEL moe_route_group(
+    global float *scores, global bfloat *input, global const float *shared_gate,
+    global uint *selected, global float *routing_weights, global MoeTileDescriptor *tiles,
+    global MoeTileCount *tile_count, global uint *grouped_routes, global uint *route_rows,
+    global const uint *slots, global uint *expert_slots, global const SplashLaneRows *lane_rows,
+    global const bfloat4 *router, global atomic_uint *done, const __constant MoeRouteGroupParams &p) {
+  const uint group = group_position<uint>(); const uint thread_index = thread_index_in_group<uint>(); const uint simd_lane = lane_index<uint>(); const uint simd_group = subgroup_index<uint>(); LAUNCH;
+  constexpr uint Runs = 2048 / 4; // the bounds known and every load before the sums: a loop that waits on each takes longer than a launch
+  const uint rows = p.route.rows, expert = group * 8 + simd_group;
+  global const bfloat4 *x = reinterpret_cast<global const bfloat4 *>(input);
+  if (group < 32) {
+    bfloat4 w[Runs / 32], v[4][Runs / 32];
+#pragma unroll
+    for (uint i = 0; i < Runs / 32; ++i) w[i] = router[ulong(expert) * Runs + i * 32 + simd_lane];
+#pragma unroll
+    for (uint row = 0; row < 4; ++row)
+      if (row < rows)
+#pragma unroll
+        for (uint i = 0; i < Runs / 32; ++i) v[row][i] = x[ulong(row) * Runs + i * 32 + simd_lane];
+#pragma unroll
+    for (uint row = 0; row < 4; ++row)
+      if (row < rows) {
+        float4 sum = 0.0f;
+#pragma unroll
+        for (uint i = 0; i < Runs / 32; ++i) sum += make_float4(w[i]) * make_float4(v[row][i]);
+        const float score = sub_group_reduce_add(sum.x + sum.y + sum.z + sum.w);
+        if (simd_lane == 0) scores[ulong(row) * 256 + expert] = score;
+      }
+  } else { // the shared slice's gate, after the four rows' scores: row by row, a simdgroup each
+    if (simd_group < rows) {
+      float4 w[Runs / 32]; bfloat4 v[Runs / 32];
+#pragma unroll
+      for (uint i = 0; i < Runs / 32; ++i) w[i] = reinterpret_cast<global const float4 *>(shared_gate)[i * 32 + simd_lane], v[i] = x[ulong(simd_group) * Runs + i * 32 + simd_lane];
+      float4 sum = 0.0f;
+#pragma unroll
+      for (uint i = 0; i < Runs / 32; ++i) sum += w[i] * make_float4(v[i]);
+      const float gate = sub_group_reduce_add(sum.x + sum.y + sum.z + sum.w);
+      if (simd_lane == 0) scores[4 * 256 + simd_group] = gate;
+    }
+  }
+  step_done(done, thread_index);
+  if (group) return;
+  step_wait(done, 33, thread_index);
+  local float row_scores[256], ordered[256], scalar_partials[8];
+  for (uint row = 0; row < rows; ++row) {
+    moe_route_select<256, MoeRouter::Softmax, 1, false>(scores, input, shared_gate, selected, routing_weights, p.route, row,
+                                                       thread_index, simd_lane, simd_group, row_scores, ordered, scalar_partials);
+    if (thread_index == 0) routing_weights[ulong(row) * 9 + 8] = splash_sigmoid(scores[4 * 256 + row]);
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+  card_fence();
+  barrier(CLK_GLOBAL_MEM_FENCE);
+  local atomic_uint counts[256], cursors[256];
+  local uint first_rows[256];
+  local uint4 simd_totals[8];
+  moe_group_routes_phase<256, 1, true>(selected, tiles, tile_count, grouped_routes, route_rows, slots, expert_slots, lane_rows, p.group,
+                                       thread_index, simd_lane, simd_group, counts, cursors, first_rows, simd_totals);
+  if (thread_index == 0) atomic_store_explicit(done, 0u, memory_order_relaxed);
+}

@@ -4,10 +4,10 @@
 #             iOS and the iOS simulator (../lisa-core/tools/library.mk). An iPhone or iPad draws with FLUX.2 klein 4B in
 #             4 bits; Qwen-Image needs a Mac's memory
 # make test   the checks without the model; make test-model: the library drawing several images, with the model
-CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c metal/metal.m)
+CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c backends/metal/metal.m)
 SRC = $(filter-out src/main.c,$(wildcard src/*.c src/qwen/*.c src/klein/*.c))
 HDR = src/image.h src/qwen/qwen.h src/klein/klein.h include/lisa-image.h $(wildcard ../lisa-core/src/*/*.h) Makefile
-CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common -DKERNELS='"../../build/image.lzma"' -fobjc-arc $(if $(CHECKS),-DLISA_CHECKS)
+CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common -DKERNELS='"../../../build/image.lzma"' -fobjc-arc $(if $(CHECKS),-DLISA_CHECKS)
 FRAMEWORKS = -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO
 KERNELS = ../lisa-core/build/image.lzma
 
@@ -29,7 +29,7 @@ build/dylib/image/%.o: src/% $(HDR)
 build/dylib/core/%.o: ../lisa-core/src/% $(HDR)
 	@mkdir -p $(dir $@)
 	clang $(CFLAGS) $(SMALL) -c $< -o $@
-build/dylib/core/metal/metal.m.o: $(KERNELS)
+build/dylib/core/backends/metal/metal.m.o: $(KERNELS)
 build/liblisa-image.dylib: $(OBJ)
 	clang -dynamiclib $(SMALL) $^ -Wl,-exported_symbol,'_lisa_draw*' $(FRAMEWORKS) \
 	  -Wl,-dead_strip,-x,-no_data_const,-no_function_starts,-no_compact_unwind,-no_data_in_code_info \

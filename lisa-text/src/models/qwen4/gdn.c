@@ -1,7 +1,7 @@
 // lisa-text: the recurrent layers (GDN) and the forward's lanes.
 #include "model.h"
 
-// Splash's GDN state (ops::GDN, kernels/abi/GDN.h). A session holds two cells, each every recurrent layer's convolution
+// Splash's GDN state (ops::GDN, kernels/metal/abi/GDN.h). A session holds two cells, each every recurrent layer's convolution
 // rows (bf16, 3 x 8192 a layer) and then every layer's recurrent state (F32, 32 x 128 x 128 a layer): a forward reads
 // its current cell and writes the other. A decode step leaves its rows on the session's tape (two slots, the last step's
 // current) and folds the path the last step kept (pend, a row mask, 0 none) into its state first; a prompt forward, a
@@ -10,8 +10,8 @@
 // par: which copy of its pending indexer keys is current, the trunk's layers' and the MTP block's (kv.c).
 struct Gdn gdn[GSES];
 static struct Gdn kept[GSES];
-void q4_hold(void) { memcpy(kept, gdn, sizeof gdn); }
-void q4_unhold(void) { memcpy(gdn, kept, sizeof gdn); }
+void q4_hold(void) { memcpy(kept, gdn, sizeof gdn); experts_hold(); }
+void q4_unhold(void) { memcpy(gdn, kept, sizeof gdn); experts_unhold(); }
 uint64_t gdn_cell(int s, int other) { return at_session(G.gst, s) + (gdn[s].cell ^ other) * gcell; }
 static uint64_t tape(int s, int other) { return (uint64_t)s * sess_stride + (uint64_t)(gdn[s].tape ^ other) * nrec * GT_LAYER; } // from G.gtape
 

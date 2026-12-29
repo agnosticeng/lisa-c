@@ -28,7 +28,7 @@ void klein_decoder_open(void);
 void klein_decoder_close(void); // its weights and places forgotten (their buffer already gone)
 void klein_decoder_run(const float *latent, float *pixels);    // [h][w][32] to [8 h][8 w][3], -1 to 1
 
-// The kernels of src/kernels/image/klein.metal
+// The kernels of src/kernels/metal/image/klein.metal
 void klein_modulate(Gpu x, Gpu mod, int shift, int scale, Gpu y, int rows); // LayerNorm, then (1 + scale) x + shift: mod's rows `shift`, `scale` of KD
 void klein_gate_add(Gpu hidden, Gpu x, Gpu gate, int rows);    // hidden += gate x, rows of KD
 void klein_swiglu(Gpu x, int x_row, Gpu y, int y_row, int width, int rows); // y = silu(x) x[width + ...]

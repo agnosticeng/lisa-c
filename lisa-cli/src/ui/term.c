@@ -270,7 +270,7 @@ void block(void) { if (!at_blank) commit("\n"); } // blocks are separated by one
 
 void scroll_end(void) { if (scroll_up) { scroll_up = 0; need = 1; } }
 // Mouse selection: the terminal gives lisa the mouse (for the wheel), so lisa selects itself: drag to highlight,
-// release to copy (pbcopy, and OSC 52 for terminals over ssh). Screen coordinates, 0-based; sel_on: shown.
+// release to copy (pbcopy, wl-copy or xclip, and OSC 52 for terminals over ssh). Screen coordinates, 0-based; sel_on: shown.
 static int sel_on, sel_y0, sel_x0, sel_y1, sel_x1;
 static const char *toast;
 
@@ -316,7 +316,11 @@ static void sel_copy(void) {
         bfree(&row);
     }
     if (txt.n) {
+#ifdef __linux__
+        FILE *p = popen("{ if [ -n \"$WAYLAND_DISPLAY\" ] && command -v wl-copy; then wl-copy; elif [ -n \"$DISPLAY\" ] && command -v xclip; then xclip -selection clipboard; else cat; fi; } >/dev/null 2>&1", "w");
+#else
         FILE *p = popen("LANG=en_US.UTF-8 pbcopy", "w");
+#endif
         if (p) { fwrite(txt.p, 1, txt.n, p); pclose(p); }
         static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         bputs(&O, "\033]52;c;");

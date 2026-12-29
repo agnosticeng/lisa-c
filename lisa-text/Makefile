@@ -2,11 +2,11 @@
 # build/liblisa-text.dylib for an app that loads it at run time (dlopen).
 # make release: what a release ships beside the .dylib, the .a and the XCFramework (../lisa-core/tools/library.mk).
 # make check: build/decode_check (see tools/decode_check.c).
-CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c image/image.c metal/metal.m)
+CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c image/image.c backends/metal/metal.m)
 SRC = $(wildcard src/models/*.c src/models/*/*.c) src/lisa.c $(wildcard src/engine/*.c) src/chat.c
 HDR = include/lisa.h $(wildcard src/*/*.h src/models/*.h src/models/*/*.h ../lisa-core/src/*/*.h) Makefile
 KERNELS = ../lisa-core/build/text.lzma
-CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common -DKERNELS='"../../build/text.lzma"' $(if $(CHECKS),-DLISA_CHECKS)
+CFLAGS = -O2 -Wall -Wno-c23-extensions -fno-common -DKERNELS='"../../../build/text.lzma"' $(if $(CHECKS),-DLISA_CHECKS)
 
 FRAMEWORKS = -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO
 LINK = build/liblisa-text.a $(FRAMEWORKS)
@@ -24,7 +24,7 @@ build/obj/core/%.o: ../lisa-core/src/% $(HDR)
 build/obj/text/%.o: src/% $(HDR)
 	@mkdir -p $(dir $@)
 	clang $(CFLAGS) -c $< -o $@
-build/obj/core/metal/metal.m.o build/dylib/core/metal/metal.m.o: $(KERNELS)
+build/obj/core/backends/metal/metal.m.o build/dylib/core/backends/metal/metal.m.o: $(KERNELS)
 $(KERNELS): FORCE
 	@$(MAKE) -s -C ../lisa-core build/text.lzma
 # One object that exports the lisa_ interface, and what src/main.c uses for its errors and checks. The engine's other

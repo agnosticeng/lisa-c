@@ -1,0 +1,31 @@
+# Builds and tests a pull request, and main after a push, on macOS and on Linux. No model and no GPU: `make test` runs against the
+# stub engine; on Linux it also compiles every kernel for AMD cards.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -j"$(sysctl -n hw.ncpu)"
+      - run: make -C lisa-text lib
+      - run: make -C lisa-image lib
+      - run: make test
+  linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends make gcc libc6-dev clang-21 clang lld-21 libhsa-runtime-dev rocm-device-libs-21 python3 git curl ca-certificates
+      - uses: actions/checkout@v4
+      - run: make -j"$(nproc)" RELEASE=1
+      - run: make lib
+      - run: make test

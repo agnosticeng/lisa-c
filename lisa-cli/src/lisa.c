@@ -2,6 +2,7 @@
 // OpenAI-compatible server, `lisa run` the engine's own generation command line, `lisa image` draws. `lisa` alone on a
 // terminal asks: the command, then a model from the Hugging Face cache, or for an image its prompt and size.
 #include "ui.h"
+#include "lisa.h"
 #include <dirent.h>
 #include <glob.h>
 #include <stdint.h>
@@ -14,7 +15,13 @@
 int code_main(int argc, char **argv);
 int serve_main(int argc, char **argv);
 int run_main(int argc, char **argv);
+#ifdef LISA_NO_IMAGE // Linux: lisa-image has no kernels for AMD cards yet
+#define IMAGE(...)
+static int image_main(int argc, char **argv) { (void)argc; (void)argv; fputs("lisa image does not run on Linux yet\n", stderr); return 1; }
+#else
+#define IMAGE(...) __VA_ARGS__
 int image_main(int argc, char **argv);
+#endif
 
 static const char *usage =
     "usage: lisa [command] [options]\n"
@@ -22,15 +29,14 @@ static const char *usage =
     "  code    a coding agent in the terminal (the default command)        lisa code --help\n"
     "  serve   an OpenAI-compatible HTTP server (/v1/chat/completions)     lisa serve --help\n"
     "  run     generate from prompts with the engine directly              lisa run -p 'Hello' -n 64\n"
-    "  image   an image from a prompt, or a picture edited by one          lisa image -p 'A red fox'\n"
+    IMAGE("  image   an image from a prompt, or a picture edited by one          lisa image -p 'A red fox'\n")
     "  models  the supported models in the Hugging Face cache, for -m\n"
     "\n"
-    "The first three load Qwen 4 35B-A3B (unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M) unless -m names another model: Qwen 4 or\n"
+    "The first three load Qwen 4 35B-A3B (" LISA_DEFAULT_MODEL ") unless -m names another model: Qwen 4 or\n"
     "LFM3 1.7B (LiquidAI/LFM3-1.7B-GGUF:Q4_K_M).\n"
     "On a terminal, lisa alone lets you choose the command and the model.\n";
 
 #define IMAGE_MODEL "Qwen/Qwen-Image-2.1-Turbo" // the one lisa image runs
-#define DEFAULT_MODEL "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
 
 // The architecture a GGUF file declares (general.architecture, its first key in practice), or "".
 static void gguf_arch(const char *path, char *out, size_t cap) {
@@ -59,7 +65,8 @@ static void file_quant(const char *file, const char *repo, char *out, size_t cap
     size_t l = strlen(base);
     if (l > 5 && !strcmp(base + l - 5, "-GGUF")) l -= 5;
     const char *q = !strncmp(file, base, l) && file[l] == '-' ? file + l + 1 : dash ? dash + 1 : file;
-    snprintf(out, cap, "%.*s", (int)strcspn(q, "."), q);
+    const char *part = strstr(q, "-00001-of-");
+    snprintf(out, cap, "%.*s", (int)(part ? (size_t)(part - q) : strcspn(q, ".")), q);
 }
 static int supported(const char *arch) { return !strncmp(arch, "qwen4", 5) || !strcmp(arch, "lfm3"); }
 
@@ -95,7 +102,10 @@ static int cached_models(Model *m, int max) {
             char *file = g.gl_pathv[i], *slash = strrchr(file, '/');
             Model *x = &m[n];
             char quant[128];
+            const char *of = strstr(slash, "-of-");
+            if (of && of - slash > 5 && strncmp(of - 5, "00001", 5)) continue; // a part that is not the first
             *slash = 0;
+            if (i < dirs && !strcmp(strrchr(file, '/'), "/ngram")) continue; // ISTA-DASLab's tables
             if (i < dirs) snprintf(quant, sizeof quant, "%s", strrchr(file, '/') + 1); else file_quant(slash + 1, repo, quant, sizeof quant);
             *slash = '/';
             snprintf(x->id, sizeof x->id, "%s:%s", repo, quant);
@@ -125,7 +135,7 @@ static int cached_models(Model *m, int max) {
 static int cmp_model(const void *a, const void *b) {
     const Model *x = a, *y = b;
     if (x->ok != y->ok) return y->ok - x->ok;
-    int dx = !strcmp(x->id, DEFAULT_MODEL), dy = !strcmp(y->id, DEFAULT_MODEL);
+    int dx = !strcmp(x->id, LISA_DEFAULT_MODEL), dy = !strcmp(y->id, LISA_DEFAULT_MODEL);
     if (dx != dy) return dy - dx;
     return strcmp(x->id, y->id);
 }
@@ -179,9 +189,9 @@ static int launch_image(char *argv0) {
 static int launcher(char *argv0) {
     ui_init();
     ui_clear();
-    static const char *cmds[] = {"code", "serve", "run", "image", NULL};
+    static const char *cmds[] = {"code", "serve", "run", IMAGE("image",) NULL};
     static const char *cdesc[] = {"a coding agent in this terminal", "an OpenAI-compatible HTTP server",
-                                  "chat with the engine directly", "an image from a prompt", NULL};
+                                  "chat with the engine directly", IMAGE("an image from a prompt",) NULL};
     int c = ui_pick("What do you want to run?", cmds, cdesc, 0);
     if (c < 0) { ui_end(); return 0; }
 
@@ -193,12 +203,12 @@ static int launcher(char *argv0) {
     const char *items[65], *descs[65];
     for (int i = 0; i < n; i++) { items[i] = m[i].label; descs[i] = m[i].desc; }
     items[n] = descs[n] = NULL;
-    const char *model = DEFAULT_MODEL;
+    const char *model = LISA_DEFAULT_MODEL;
     if (n) {
         int k = ui_pick("Which model?", items, descs, 0);
         if (k < 0) { ui_end(); return 0; }
         model = m[k].id;
-    } else ui_printf("  \033[38;5;246mno supported model in the Hugging Face cache; using %s\033[0m", DEFAULT_MODEL);
+    } else ui_printf("  \033[38;5;246mno supported model in the Hugging Face cache; using %s\033[0m", LISA_DEFAULT_MODEL);
 
     char *args[8] = {argv0, "-m", (char *)model};
     int na = 3;
@@ -220,7 +230,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < n; i++) printf("%s\t%s\n", m[i].id, m[i].desc);
         const double gb = image_model();
         if (gb) printf("%s\t%.1f GB · for lisa image\n", IMAGE_MODEL, gb);
-        if (!n) fprintf(stderr, "lisa: no supported model in the Hugging Face cache (the default is %s)\n", DEFAULT_MODEL);
+        if (!n) fprintf(stderr, "lisa: no supported model in the Hugging Face cache (the default is %s)\n", LISA_DEFAULT_MODEL);
         return 0;
     }
     argv[1] = argv[0];

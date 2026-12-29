@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 typedef struct {
-    const char *model; // GGUF path or Hugging Face cache id "org/name:QUANT"; NULL: the engine default
+    const char *model; // GGUF path or Hugging Face cache id "org/name:QUANT"; NULL: LISA_DEFAULT_MODEL
     int ctx;           // tokens per session, reserved at load; 0: the model's choice, 131072 for Qwen 4, 32768 for LFM3 (fewer if the RAM budget allows less)
     int sessions;      // live sessions; 0: one; below 0: at most that many (-8: 8), fewer, but two, and then a shorter context
                        // than ctx where the memory holds less (lisa_sessions, lisa_ctx)
@@ -79,6 +79,11 @@ const char *lisa_reply(int think_off); // the start of an assistant turn, reason
 enum { LISA_STEP = 16 }; // most tokens one session gains in one lisa_decode (accepted drafts + 1)
 enum { LISA_PROMPT_ROWS = 2048 }; // most rows of one prompt forward: lisa_append runs longer prompts in pieces (lisa_prompt_rows)
 
+#ifdef __linux__ // the experts of this one fit a card of 16 GB
+#define LISA_DEFAULT_MODEL "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_XXS"
+#else
+#define LISA_DEFAULT_MODEL "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+#endif
 int lisa_load(const lisa_config *c); // map the model and allocate sessions; 0 on success. One model at a time.
 // The model gone and its memory given back: GPU buffers, mapped files, sessions; then lisa_load may load another (or the
 // same). Every session and cached state (lisa_stash) goes with it: free those first. After a failed lisa_load, it lets

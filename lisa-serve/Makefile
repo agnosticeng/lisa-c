@@ -4,6 +4,10 @@ all: bin
 SRC = $(wildcard src/*.c) ../lisa-cli/src/util.c
 HDR = $(wildcard src/*.h) ../lisa-cli/src/util.h ../lisa-text/include/lisa.h
 CFLAGS = -O2 -Wall -fno-common -Wextra -Wno-unused-parameter -I../lisa-text/include -I../lisa-cli/src
+ifeq ($(shell uname),Linux)
+CFLAGS += -D_GNU_SOURCE
+LIBS = -lm
+endif
 
 ifdef LISA_TEXT
 OUT = build/lisa
@@ -21,7 +25,7 @@ endif
 bin: $(OUT)/lisa-serve
 $(OUT)/lisa-serve: $(SRC) $(HDR) $(DEPS) Makefile
 	@mkdir -p $(OUT)
-	clang $(CFLAGS) $(SRC) $(ENGINE) -o $@
+	clang $(CFLAGS) $(SRC) $(ENGINE) $(LIBS) -o $@
 
 test:
 	$(MAKE) LISA_TEXT=

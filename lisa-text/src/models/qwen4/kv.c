@@ -7,8 +7,14 @@
 // index (low 14 bits). A session holds a list of pages and its tables of entries: the page table, the index table, and
 // the MTP block's (its layer as region 0, for the commits). Full pages may be shared; a session writes only from its
 // position on, and a shared page it would write is copied first (../pages.c).
-uint32_t kv_slots;
+uint32_t kv_slots; size_t kv_later;
 static uint32_t mask_words, score_rows; // words of a block mask; rows of scores the scratch holds
+static uint32_t most; // the pages the sessions may come to
+#ifdef __linux__
+enum { START = 4 }; // the extents (128 MiB, some 43000 tokens) made at the load: the card's memory is the experts' first, and the pool grows as pages are needed
+#else
+enum { START = 1 << 20 }; // all
+#endif
 static size_t extent_bytes(void) { return (size_t)pool.extent * natt * (KPL + KPI); }
 void kv_plan(int ctx, int nsess, size_t *unit) {
     const long n = lround((double)(128 << 20) / ((double)natt * (KPL + KPI)) / 256); // the multiple of 256 pages nearest 128 MiB
@@ -24,7 +30,9 @@ void kv_plan(int ctx, int nsess, size_t *unit) {
     unit[WORK] = kv_slots; unit[PAGE] = pool.table; unit[MASK] = mask_words; unit[SCORE] = (size_t)score_rows * mask_words * 32;
     // every session's context and one more's; where the memory is short, the pages cut or copied on the way alone
     const size_t spare = prompt_rows < PROWS ? 64 : pool.table;
-    unit[POOL] = (nsess * (size_t)pool.table + spare + pool.extent - 1) / pool.extent * extent_bytes() + 0x10000;
+    const size_t all = (nsess * (size_t)pool.table + spare + pool.extent - 1) / pool.extent, now = all < START ? all : START;
+    most = (uint32_t)all * pool.extent; kv_later = (all - now) * extent_bytes();
+    unit[POOL] = now * extent_bytes() + 0x10000;
 }
 // A page's parts in host memory: for each region its keys, key scales, values and value scales, then its index slice
 static Part page_part(uint32_t g, int i) {
@@ -40,7 +48,7 @@ static void page_put(int s, int i, uint32_t g) {
 }
 void kv_init(int nsess, size_t bytes) {
     pool.part = page_part; pool.put = page_put;
-    pages_init(nsess, G.pool, bytes, 0);
+    pages_init(nsess, G.pool, bytes, most);
     for (int i = 0; i < 32; i++) ((float *)host(G.ropf))[i] = powf(rbase, -(float)i / 32); // RopeScaling rotaryInverseFrequencies
 }
 

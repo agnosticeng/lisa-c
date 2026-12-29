@@ -89,6 +89,23 @@ void gguf_close(void) {
     }
     nten = nkv = 0; *model_dir = 0;
 }
+// A split model published without its second file (ISTA-DASLab's Qwen 4 quants share one n-gram table): a table of the folder
+// ngram beside it, else unsloth's from the cache, one file for all its quants up to Q4; the smallest where there are several
+static int smallest(const char *pattern, char *path, size_t n) {
+    glob_t g = {0}; struct stat st; off_t least = 0;
+    glob(pattern, 0, 0, &g);
+    for (size_t i = 0; i < g.gl_pathc; i++) if (!stat(g.gl_pathv[i], &st) && (!least || st.st_size < least)) least = st.st_size, snprintf(path, n, "%s", g.gl_pathv[i]);
+    globfree(&g);
+    return least > 0;
+}
+static void second(char *path, size_t n) {
+    char at[1100]; const char *home = getenv("HOME"), *name = strrchr(path, '/');
+    snprintf(at, sizeof at, "%.*sngram/*ngram*.gguf", name ? (int)(name - path) + 1 : 0, path);
+    if (smallest(at, path, n)) return;
+    snprintf(at, sizeof at, "%s/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/*/UD-*/*-00002-of-00002.gguf", home ? home : "");
+    if (smallest(at, path, n)) return;
+    fatal("%s is missing, the n-gram table: hf download ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF ngram/Qwen4-35B-A3B-ngram-BF16.gguf", name ? name + 1 : path);
+}
 int gguf_file(int f, const char *model, const char *quant) {
     char path[1024]; glob_t g = {0};
     snprintf(path, sizeof path, "%s", model);
@@ -99,6 +116,7 @@ int gguf_file(int f, const char *model, const char *quant) {
         quant = given ? given + 1 : quant;
         snprintf(path + l, sizeof path - l, "/%s/*.gguf", quant); // a directory a quant, or files beside each other: name-QUANT.gguf
         if (glob(path, 0, 0, &g) || !g.gl_pathc) snprintf(path + l, sizeof path - l, "/*-%s.gguf", quant), glob(path, 0, 0, &g);
+        if (!g.gl_pathc) snprintf(path + l, sizeof path - l, "/*-%s-00001-of-*.gguf", quant), glob(path, 0, 0, &g);
         if (!g.gl_pathc) fatal("no GGUF matches %s", path);
         size_t best = 0; // the shortest: Q4_0 is not QAD-Q4_0
         for (size_t i = 1; i < g.gl_pathc; i++) if (strlen(g.gl_pathv[i]) < strlen(g.gl_pathv[best])) best = i;
@@ -109,7 +127,9 @@ int gguf_file(int f, const char *model, const char *quant) {
     if (!f) snprintf(model_dir, sizeof model_dir, "%.*s", name ? (int)(name - path) : 1, name ? path : ".");
     char *shard = strstr(path, "00001-of-");
     if (!shard) return 1;
-    shard[4] = '2'; gguf(f + 1, path);
+    shard[4] = '2';
+    if (access(path, F_OK)) second(path, sizeof path);
+    gguf(f + 1, path);
     return 2;
 }
 int gguf_open(const char *model) { return gguf_file(0, model, "UD-Q4_K_M"); }

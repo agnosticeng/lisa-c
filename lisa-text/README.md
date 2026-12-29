@@ -4,7 +4,8 @@ Qwen 4 and LFM3 inference on Apple Silicon in plain C and Metal. No dependencies
 Foundation, and CoreGraphics and ImageIO to decode pictures. The GPU backend, the weight files, the tokenizer and the few
 kernels that lisa-image dispatches too are in [lisa-core](../lisa-core).
 
-It runs the `qwen4exp` GGUF architecture of `unsloth/Qwen4-35B-A3B-GGUF` (tested with `UD-Q4_K_M`):
+It runs the `qwen4exp` GGUF architecture of `unsloth/Qwen4-35B-A3B-GGUF` (tested with `UD-Q4_K_M`; on Linux with `UD-IQ4_XS`
+and with `IQ3_XXS` of `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`, whose experts are in the IQ1 to IQ3 formats):
 - 40 blocks: 30 gated delta rule (recurrent) and 10 gated attention, over four hyper-connection streams.
 - 256 routed experts (top 8) plus a shared expert.
 - PLE n-gram embeddings.
@@ -20,6 +21,9 @@ for more (up to 262,144). Its weights have their own licence, with conditions on
 Text out only. Greedy or sampled decoding, for Qwen 4 both with MTP or DFlash2 drafts.
 
 ## In an app
+
+For Linux and AMD's RDNA4 cards a release has `liblisa-text.so` and `liblisa-text.a`, with their kernels; link the
+second with `-lhsa-runtime64 -lm -lpthread`. `make lib` at the repository's root builds both.
 
 A release of lisa-text holds the engine for macOS as `liblisa-text.dylib` (to load at run time) and `liblisa-text.a` (to
 link), and for macOS and iOS as `LisaText.xcframework`, a static framework: `import LisaText` gives the interface of
@@ -76,14 +80,16 @@ WebP, GIF (its first frame), HEIC and whatever else macOS decodes.
 | `src/models/` | What a model gives the engine (`models.h`), and what the models share: key/value pages and the prefix cache (`pages.c`), logits and picks (`head.c`) |
 | `src/models/lfm3/` | The LFM3 graph, weights and states (`lfm3.c`) |
 | `src/models/qwen4/` | The Qwen 4 graph: forwards (`qwen4.c`), weights and buffers (`load.c`), attention and its pages (`kv.c`), recurrent layers (`gdn.c`), PLE (`ple.c`), images and their tower (`vision.c`), mixes and experts (`blocks.c`), the draft (`dflash.c`), `snapshot.c` |
-| `src/kernels/` | Its Metal kernels, by subject; Splash's but for the files named as lisa's here (see NOTICE): |
-| `src/kernels/abi/`, `common/` | The parameters shared with the host, the tiles' code |
-| `src/kernels/linear/` | The projections of quantized weights |
-| `src/kernels/attention/` | Attention, its block indexer, RoPE, the key/value pages' commits |
-| `src/kernels/recurrent/` | The gated delta rule, prompt and decode, and its cached states' codec |
-| `src/kernels/experts/` | Routing, grouping and the expert passes |
-| `src/kernels/model/` | Hyper-connections, the n-gram embedding; lisa's `qwen4.metal` (embedding, PLE, norms, copies), `lfm3.metal` (all of LFM3 but its projections) and `sampling.metal` |
-| `src/kernels/draft/` | lisa's DFlash2 draft: its layers (`dflash.metal`), its verify tree (`tree.metal`) |
+| `src/kernels/metal/`, `src/kernels/amd/` | Its kernels for Apple Silicon and for AMD cards ([lisa-core](../lisa-core#the-kernels)), by subject; Splash's but for the files named as lisa's here (see NOTICE): |
+| `abi/`, `common/` | The kernels' parameters, the tiles' code |
+| `linear/` | The projections of quantized weights |
+| `attention/` | Attention, its block indexer, RoPE, the key/value pages' commits |
+| `recurrent/` | The gated delta rule, prompt and decode, and its cached states' codec |
+| `experts/` | Routing, grouping and the expert passes |
+| `model/` | Hyper-connections, the n-gram embedding; lisa's `qwen4.metal` (embedding, PLE, norms, copies), `lfm3.metal` (all of LFM3 but its projections) and `sampling.metal` |
+| In `amd/` alone | `model/hyper_mix`, `experts/route`, `experts/expert_passes`: fused kernels of a decode step; `experts/expert_trades`: the experts' trades between the card and the RAM; `common/column_dot.h`: the column tile's sums on the cards' bf16 dot product |
+| In `metal/` alone | `linear/linear_gguf_matrix`: the projections on Metal's matrix tensors |
+| `draft/` | lisa's DFlash2 draft: its layers (`dflash.metal`), its verify tree (`tree.metal`) |
 | `src/chat.c` | The turn format as text (`lisa_visible`, `lisa_calls`, `lisa_reply`); it reads only `lisa_info()` |
 | `tests/stub.c` | A scripted stand-in for the engine, linked with `src/chat.c` by the lisa-code and lisa-serve tests |
 | `tools/decode_check.c` | Each session decoded alone against it decoded with others, from prompts run apart, joined or restored from captures (near ties allowed); aggregate decode speed per group size |
@@ -101,7 +107,7 @@ make release               # build/release/liblisa-text.a and build/LisaText.xcf
 
 | Option | Meaning |
 | --- | --- |
-| `-m` | GGUF path or Hugging Face cache id `org/name:QUANT` (default `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`) |
+| `-m` | GGUF path or Hugging Face cache id `org/name:QUANT` (default `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`; on Linux `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_XXS`) |
 | `-p` | Prompt; repeat for several sessions |
 | `-n` | Tokens to generate (default 128) |
 | `-c` | Chat template |

@@ -12,6 +12,12 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/landlock.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#define st_mtimespec st_mtim
+#endif
 
 const char *tools_schema =
     "{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"Read a text file. Lines come numbered.\","
@@ -59,17 +65,52 @@ const char *arg(const Call *c, const char *key) {
     return NULL;
 }
 
+#ifdef __linux__
+// The sandbox is Landlock's: the command gives up, for itself and all it starts, every way to create, change or remove a file
+// but below these directories. It does not cover a file's mode, owner and times, nor what a service outside does for the command.
+static char *writable[64]; static int nwritable;
+static void sb_allow(const char *dir) {
+    char r[PATH_MAX];
+    if (nwritable == 64) die("too many --allow directories");
+    if (realpath(dir, r)) writable[nwritable++] = strdup(r); // one that does not exist has nothing to write below it
+}
+static long landlock_version(void) { return syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION); }
+static int confine(void) { // the calling process; 0 when done
+    uint64_t rights = LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_CHAR |
+                      LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG | LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_MAKE_FIFO |
+                      LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM | LANDLOCK_ACCESS_FS_REFER | LANDLOCK_ACCESS_FS_TRUNCATE;
+    struct landlock_ruleset_attr set = {.handled_access_fs = rights};
+    const int fd = (int)syscall(SYS_landlock_create_ruleset, &set, sizeof set.handled_access_fs, 0);
+    if (fd < 0) return -1;
+    for (int i = 0; i < nwritable; i++) {
+        struct landlock_path_beneath_attr at = {.allowed_access = rights, .parent_fd = open(writable[i], O_PATH | O_DIRECTORY | O_CLOEXEC)};
+        if (at.parent_fd < 0) continue;
+        const long r = syscall(SYS_landlock_add_rule, fd, LANDLOCK_RULE_PATH_BENEATH, &at, 0);
+        close(at.parent_fd);
+        if (r) return -1;
+    }
+    const int bad = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || syscall(SYS_landlock_restrict_self, fd, 0);
+    close(fd);
+    return bad ? -1 : 0;
+}
+#else
 static void sb_allow(const char *dir) { // dir must not hold a '"'
     char r[PATH_MAX];
     size_t l = strlen(profile);
     snprintf(profile + l, sizeof profile - l, "(allow file-write* (subpath \"%s\"))", realpath(dir, r) ? r : dir);
 }
+#endif
 
 // Tools' own caches, outside the project: written by builds and package managers.
 static const char *const home_caches[] = {"Library/Caches", ".cache", ".cargo/registry", ".cargo/git", ".npm", "go/pkg/mod", NULL};
 
 void tools_init(const char *r, const char *w, const char *gitdir, const char *const *allow, int sandbox) {
     if (!realpath(r, root) || !realpath(w, wd)) die("cannot resolve %s", r);
+#ifdef __linux__
+    sandboxed = sandbox;
+    if (sandbox && landlock_version() < 3) die("this Linux cannot confine commands to the project (Landlock, in kernels from 6.2); --no-sandbox runs them unconfined");
+    sb_allow("/dev"); sb_allow("/tmp"); sb_allow("/var/tmp");
+#else
     sandboxed = sandbox && access("/usr/bin/sandbox-exec", X_OK) == 0;
     // Inside a sandbox already (lisa-code run by lisa-code, a test harness): a second one cannot be applied, and every
     // command would fail. The outer sandbox still confines the commands, so they run under it alone.
@@ -77,8 +118,9 @@ void tools_init(const char *r, const char *w, const char *gitdir, const char *co
         sandboxed = 0;
         nested = 1;
     }
+#endif
     const char *home = getenv("HOME") ? getenv("HOME") : "/nonexistent";
-    snprintf(profile, sizeof profile, "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"/dev\"))");
+    snprintf(profile, sizeof profile, "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"/dev\"))"); // macOS
     sb_allow(root);
     if (gitdir) sb_allow(gitdir);
     const char *tmp[] = {"/private/tmp", "/private/var/folders", getenv("TMPDIR")};
@@ -281,8 +323,13 @@ static int bash_start(const Call *c, Buf *out, Job *j) {
         close(fd[0]); close(fd[1]);
         if (box[0]) { box_exec(cmd, secs); _exit(127); }
         if (chdir(wd)) _exit(126);
+#ifdef __linux__
+        if (sandboxed && confine()) { fputs("lisa-code: the command could not be confined to the project, and did not run\n", stderr); _exit(126); }
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+#else
         if (sandboxed) execl("/usr/bin/sandbox-exec", "sandbox-exec", "-p", profile, "/bin/sh", "-c", cmd, (char *)NULL);
         else execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+#endif
         _exit(127);
     }
     close(fd[1]);
@@ -310,14 +357,19 @@ int job_read(Job *j) {
 // spend turns probing it.
 static void sandbox_note(Buf *out, const char *text, int rc) {
     if (!sandboxed || !rc) return;
+#ifdef __linux__
+    const char *denied = "Permission denied";
+#else
+    const char *denied = "Operation not permitted";
+#endif
     if (strstr(text, "sandbox_apply") || strstr(text, "sandbox-exec"))
         bputs(out, "\n[note: this command runs inside lisa-code's macOS sandbox, and sandboxes cannot be nested: a program "
               "that calls sandbox-exec itself fails here with \"Operation not permitted\". Retrying will not help. Test "
               "around it, or say in your report that it needs to run outside the sandbox.]");
-    else if (strstr(text, "Operation not permitted") || strstr(text, "Read-only file system"))
+    else if (strstr(text, denied) || strstr(text, "Read-only file system"))
         bprintf(out, "\n[note: commands run in a sandbox that allows writes only inside the project %s, its git "
-                "directory, the temporary directories and the tools' caches. A write elsewhere fails with \"Operation not "
-                "permitted\". Write inside the project or a temporary directory instead of retrying.]", root);
+                "directory, the temporary directories and the tools' caches. A write elsewhere fails with \"%s\". "
+                "Write inside the project or a temporary directory instead of retrying.]", root, denied);
 }
 
 void job_done(Job *j, const Call *c, Buf *out, Buf *note) {

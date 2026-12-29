@@ -1,0 +1,92 @@
+// lisa's, for AMD cards (HSA): the experts' gate/up and down passes of a decode step.
+#include "kernels/amd/experts/moe_gguf.clcpp"
+
+// The passes of kernels/experts/moe_gguf.metal for at most GGUF_COLUMN_ROWS rows, where every expert has one tile and
+// every tile is a column tile: no staged tile, whose threadgroup memory keeps most threadgroups waiting for room, and a
+// row of the tables less to wait for before the first weight (a slot is its expert, whose scale is 1: load.c). A
+// weight's sums run over Partitions parts of K, a simdgroup each: a part's groups follow one another a latency apart.
+struct StepTile { MoeTileDescriptor tile; bool live; };
+inline StepTile step_tile(global const MoeTileDescriptor *tiles, global const uint *count, uint t) { // both loads before either wait
+  const __constant uint *at = (const __constant uint *)(ulong)(tiles + t);
+  const uint end = *(const __constant uint *)(ulong)count;
+  return {{at[0], at[1], at[2]}, t < end};
+}
+inline MoeGgufSegment step_segment(const __constant ulong *chunks, uint expert, uint experts, uint projection, uint routed, uint shared,
+                                   global uchar *w0, global uchar *w1, global uchar *meta) {
+  if (expert >= experts) return {w0, w1, meta, shared};
+  const __constant ulong *c = chunks + expert * 9 + projection * 3;
+  return {reinterpret_cast<global uchar *>(c[0]), reinterpret_cast<global uchar *>(c[1]), reinterpret_cast<global uchar *>(c[2]), routed};
+}
+template <ushort Partitions> struct StepParts { float at[Partitions * 2][GGUF_COLUMN_ROWS][32]; };
+template <ushort Partitions> inline float step_total(local StepParts<Partitions> &parts, uint half_index, uint row, uint lane) {
+  float total = 0.0f;
+#pragma unroll
+  for (ushort k = 0; k < Partitions; ++k) total += parts.at[k * 2 + half_index][row][lane];
+  return total;
+}
+
+// Threadgroup (x, y): 32 columns of tile y; simdgroup s the gate (s even) or the up of part s / 2 of K.
+KERNEL moe_step_gate_up(global bfloat *input, global const MoeTileDescriptor *tiles,
+                             global const uint *tile_count, global uchar *gsw0,
+                             global uchar *gsw1, global uchar *gsmeta,
+                             global uchar *usw0, global uchar *usw1,
+                             global uchar *usmeta, global bfloat *output,
+                             global const uint *slots, global const float *expert_scales,
+                             global const uint *grouped_routes, const __constant MoeGgufGateUpParams &p,
+                             const __constant ulong *chunks) {
+  const uint2 group = group_position<uint2>(); const uint simd_lane = lane_index<uint>(); const uint simd_group = subgroup_index<uint>(); LAUNCH;
+  constexpr ushort Partitions = 4; // of 1, 2 and 4 the fastest
+  local StepParts<Partitions> parts; local half2 tl[kQuantPairTableEntries];
+  const StepTile at = step_tile(tiles, tile_count, group.y);
+  if (!at.live) return;
+  const MoeTileDescriptor tile = at.tile;
+  const uint up = simd_group % 2, part = simd_group / 2, K = p.input_size, N = p.output_size, groups = K / 32, column = group.x * 32 + simd_lane;
+  uint route[GGUF_COLUMN_ROWS];
+#pragma unroll
+  for (ushort r = 0; r < GGUF_COLUMN_ROWS; ++r) route[r] = ((const __constant uint *)(ulong)grouped_routes)[tile.first_row + r];
+  const MoeGgufSegment s = up ? step_segment(chunks, tile.expert, p.experts, 1, p.up_routed_format, p.up_shared_format, usw0, usw1, usmeta)
+                              : step_segment(chunks, tile.expert, p.experts, 0, p.gate_routed_format, p.gate_shared_format, gsw0, gsw1, gsmeta);
+  float sums[GGUF_COLUMN_ROWS];
+  moe_formats<4>()(s.format, [&](auto f) {
+    typedef decltype(f) F;
+    column_pair_table<F>(tl, simd_group * 32 + simd_lane, Partitions * 64);
+    column_dot_rows<F, GGUF_COLUMN_ROWS>([&](uint r) { return input + ulong(route[r] / p.routes_per_row) * K; }, tile.rows, K, s.w0, s.w1,
+                                         s.meta, column, part * groups / Partitions, (part + 1) * groups / Partitions, tl, sums);
+  });
+#pragma unroll
+  for (ushort r = 0; r < GGUF_COLUMN_ROWS; ++r) parts.at[simd_group][r][simd_lane] = sums[r];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (simd_group == 0)
+    for (uint r = 0; r < tile.rows; ++r)
+      output[(ulong(tile.first_row) + r) * N + column] = bfloat(MoeSiluGate::value(float(bfloat(step_total<Partitions>(parts, 1, r, simd_lane))),
+                                                                                   float(bfloat(step_total<Partitions>(parts, 0, r, simd_lane)))));
+}
+
+// Threadgroup (x, y): 64 columns of tile y; simdgroup s its first (s even) or last 32 over part s / 2 of K.
+KERNEL moe_step_down(global bfloat *input, global const MoeTileDescriptor *tiles,
+                          global const uint *tile_count, global uchar *sw0,
+                          global uchar *sw1, global uchar *smeta, global bfloat *output,
+                          global const uint *slots, global const float *expert_scales,
+                          const __constant MoeGgufExpertParams &p, const __constant ulong *chunks) {
+  const uint2 group = group_position<uint2>(); const uint simd_lane = lane_index<uint>(); const uint simd_group = subgroup_index<uint>(); LAUNCH;
+  constexpr ushort Partitions = 2; // of 1, 2 and 4 the fastest
+  local StepParts<Partitions> parts; local half2 tl[kQuantPairTableEntries];
+  const StepTile at = step_tile(tiles, tile_count, group.y);
+  if (!at.live) return;
+  const MoeTileDescriptor tile = at.tile;
+  const uint half_index = simd_group % 2, part = simd_group / 2, K = p.input_size, groups = K / 32, column = group.x * 64 + half_index * 32 + simd_lane;
+  const MoeGgufSegment s = step_segment(chunks, tile.expert, p.experts, 2, p.routed_format, p.shared_format, sw0, sw1, smeta);
+  float sums[GGUF_COLUMN_ROWS];
+  moe_formats<2>()(s.format, [&](auto f) {
+    typedef decltype(f) F;
+    column_pair_table<F>(tl, simd_group * 32 + simd_lane, Partitions * 64);
+    column_dot_rows<F, GGUF_COLUMN_ROWS>([&](uint r) { return input + (ulong(tile.first_row) + r) * K; }, tile.rows, K, s.w0, s.w1, s.meta,
+                                         column, part * groups / Partitions, (part + 1) * groups / Partitions, tl, sums);
+  });
+#pragma unroll
+  for (ushort r = 0; r < GGUF_COLUMN_ROWS; ++r) parts.at[simd_group][r][simd_lane] = sums[r];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (part == 0)
+    for (uint r = 0; r < tile.rows; ++r)
+      output[(ulong(tile.first_row) + r) * p.output_size + column] = bfloat(step_total<Partitions>(parts, half_index, r, simd_lane));
+}

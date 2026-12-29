@@ -1,0 +1,84 @@
+// lisa's, for AMD cards (HSA): the hyper-connections' mix of a decode step.
+#include "kernels/amd/common/steps.h"
+#include "kernels/amd/linear/linear_gguf_column.clcpp"
+#include "kernels/amd/common/hyper_norm.h"
+
+#define GGUF_COLUMN_SPLIT_ARGS(i)                                                                              \
+  global float *partials, global atomic_uint *counters
+#define GGUF_COLUMN_THREAD_ARGS const uint2 group = group_position<uint2>(); \
+  const uint sg = subgroup_index<uint>(); \
+  const uint lane = lane_index<uint>()
+// A whole hyper mix of a decode step's rows (at most 4) in one dispatch, where a launch costs more than the work
+// between two: the norm, the low step and the up projection's mix, as the three kernels compute them. Every
+// threadgroup waits, between two steps, until all have done the one before: they must all fit the GPU at once.
+// Grid (the output's columns / GGUF_COLUMN_COLUMNS), which is a multiple of the low step's tiles.
+struct HyperMixParams {
+  HyperConnectionParams norm;
+  copy_of<GgufColumnParams> low, up;
+  uint groups, tiles;
+};
+// _routed: the block before is the experts, whose routes the norm adds up itself (moe_combine).
+#define HYPER_MIX_KERNEL(Name, Combines, Routed)                                                                       \
+  KERNEL Name(global float *streams, global const float *norm,                \
+                   global const float *inject, global bfloat *normalized,          \
+                   global float *weights, global const bfloat *branch,             \
+                   global float *dots, global atomic_uint *dot_counters, \
+                   global uchar *l0, global uchar *l1, global uchar *lm, \
+                   global uchar *u0, global uchar *u1, global uchar *um, \
+                   global bfloat *low, global bfloat *output, GGUF_COLUMN_SPLIT_ARGS(16), \
+                   global atomic_uint *done, global const bfloat *expert_output, \
+                   global const uint *route_rows, global const float *routing_weights, \
+                   const __constant HyperMixParams &p) { \
+    GGUF_COLUMN_THREAD_ARGS; LAUNCH;                                                                  \
+    local gguf_column::Shared<false> shared;                                                             \
+    local float scratch[kSimdgroups * kStreams];                                                         \
+    local uint arrival[1];                                                                               \
+    const uint g = group.x, tid = sg * 32 + lane, rows = p.norm.rows;                                          \
+    /* every load before the sums: loads that wait for one another take most of a small kernel's time */        \
+    uint at[9]; float by[9];                                                                                   \
+    if (Routed)                                                                                                \
+      _Pragma("clang loop unroll(full)") for (uint i = 0; i < 9; ++i) {                                         \
+        const uint route = g / kStreams * 9 + i, grouped = route_rows[route];                                  \
+        const float weight = routing_weights[route];                                                           \
+        at[i] = grouped == ~0u ? 0u : grouped;                                                                 \
+        by[i] = grouped == ~0u ? 0.0f : weight;                                                                \
+      }                                                                                                        \
+    const auto value = [&](uint row, uint dimension) {                                                         \
+      if (!Routed) return float(branch[ulong(row) * 2048 + dimension]);                                        \
+      bfloat x[9];                                                                                             \
+      _Pragma("clang loop unroll(full)") for (uint i = 0; i < 9; ++i) x[i] = expert_output[ulong(at[i]) * 2048 + dimension]; \
+      float v = 0.0f;                                                                                          \
+      _Pragma("clang loop unroll(full)") for (uint i = 0; i < 9; ++i) v += by[i] * float(x[i]);                \
+      return float(bfloat(v));                                                                                 \
+    };                                                                                                         \
+    if (g < rows * kStreams)                                                                                   \
+      hyper_norm_stream_rows<2048, Combines, 1>(streams, norm, inject, normalized, weights, value, dots, dot_counters, \
+                                                p.norm, g % kStreams, g / kStreams, tid, lane, sg, scratch, arrival); \
+    step_done(done, tid);                                                                                      \
+    step_wait(done, p.groups, tid);                                                                            \
+    for (uint r = 0; r < rows; r += GGUF_COLUMN_ROWS) {                                                        \
+      copy_of<GgufColumnParams> q = p.low;                                                                              \
+      q.rows = min(rows - r, GGUF_COLUMN_ROWS);                                                               \
+      gguf_column::project<EpHyperLow, false, bfloat>(normalized + r * q.input_size, {l0, l1, lm}, {l0, l1, lm}, normalized, \
+                                                      low + r * q.out_stride, partials + r * q.splits * q.out_stride, \
+                                                      counters + r / GGUF_COLUMN_ROWS * p.tiles, q, g % p.tiles, g / p.tiles, sg, lane, shared); \
+      barrier(CLK_LOCAL_MEM_FENCE);                                                         \
+    }                                                                                                          \
+    step_done(done + 1, tid);                                                                                  \
+    step_wait(done + 1, p.groups, tid);                                                                         \
+    for (uint r = 0; r < rows; r += GGUF_COLUMN_ROWS) {                                                        \
+      copy_of<GgufColumnParams> q = p.up;                                                                               \
+      q.rows = min(rows - r, GGUF_COLUMN_ROWS);                                                               \
+      gguf_column::project_hyper_mix(low + r * q.input_size, {u0, u1, um}, normalized + r * q.out_stride,      \
+                                     output + r * (q.out_stride / kStreams), q, g, sg, lane, shared);          \
+      barrier(CLK_LOCAL_MEM_FENCE);                                                         \
+    }                                                                                                          \
+    if (tid == 0 && atomic_fetch_add_explicit(done + 2, 1u, memory_order_relaxed) == p.groups - 1)             \
+      for (uint i = 0; i < 3; ++i) atomic_store_explicit(done + i, 0u, memory_order_relaxed);                  \
+  }
+HYPER_MIX_KERNEL(gguf_hyper_mix, false, false)
+HYPER_MIX_KERNEL(gguf_hyper_mix_combine, true, false)
+HYPER_MIX_KERNEL(gguf_hyper_mix_routed, true, true)
+#undef HYPER_MIX_KERNEL
+#undef GGUF_COLUMN_THREAD_ARGS
+#undef GGUF_COLUMN_SPLIT_ARGS

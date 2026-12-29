@@ -1,7 +1,7 @@
 // lisa-image: FLUX.2's image decoder (AutoencoderKLFlux2), a convolutional net from h x w latents of 32 channels to 8 h x
 // 8 w pixels: a middle of two residual blocks around an attention, then four levels of three residual blocks, the first
 // three ending by doubling the sides. Its norms are GroupNorms of 32 groups. It runs on the kernels of Qwen-Image's
-// decoder (src/kernels/image/conv.metal), whose convolutions read channels in whole 48s: the residual stream is fp32
+// decoder (src/kernels/metal/image/conv.metal), whose convolutions read channels in whole 48s: the residual stream is fp32
 // [height][width][channels], what a convolution reads bf16 in whole 48s, the rest zeros, inside a border.
 #include "klein.h"
 

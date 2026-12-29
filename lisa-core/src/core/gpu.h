@@ -1,4 +1,4 @@
-// lisa-core: interface between the portable core and a GPU backend (src/metal on Apple Silicon).
+// lisa-core: interface between the portable core and a GPU backend (src/backends: metal on Apple Silicon, hsa for AMD cards on Linux).
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -23,7 +23,12 @@ uint64_t gpu_scratch(size_t bytes); // another zeroed scratch area in place of t
 // More resident memory, past the scratch; 0 if the device refuses. Every encoder declares it (every), or only those that
 // reach it (gpu_reach), as Splash's encoders declare only what their dispatches reach (EncoderResidency).
 uint64_t gpu_extent(size_t bytes, void **host, int every);
+#ifdef __linux__
+size_t gpu_near_room(void); // what the card's own memory still takes, the first that gpu_extent gives
+#endif
 void gpu_reach(uint64_t a);
+uint64_t gpu_far(size_t bytes, void **host); // an extent in the machine's memory, for what the card reads little of (HSA alone)
+int gpu_near(uint64_t a);    // whether an address is in the card's own memory (HSA alone: a Mac has one memory)
 void gpu_drop(uint64_t a);   // an extent given back (the GPU idle)
 
 // Run a kernel. key: its name, then its function constants (unsigned, in order), separated by blanks; the pipeline is

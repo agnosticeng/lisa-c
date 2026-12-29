@@ -46,5 +46,6 @@ int fmt_set(unsigned *f, int n);               // formats as a pass's constants:
 // three weights' fused into y's bf16 rows, segment s at column off[s].
 void proj(char kind, const Ten *w, int T, uint64_t x, uint64_t y, uint64_t aux, int stride, int off);
 void proj_fused(int n, Ten *const *w, int T, uint64_t x, uint64_t y, int stride, const int *off);
+void split_buffers(uint64_t b[2]); // the splits' partials and counters, for a kernel that runs a projection among others
 extern int decoding;           // the projections are a decode step's: past 64 rows two row groups of the matrix tile, never the prefill tile
 void ops_init(int max_rows, size_t partials); // in the scratch: the row tables, and the splits' partials (at least this many floats)

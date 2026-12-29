@@ -28,15 +28,20 @@ mk models--unsloth--Qwen4-35B-A3B-GGUF Q8_0 b.gguf qwen4exp
 mk models--someone--Llama-GGUF Q4_0 c.gguf llama
 mk models--LiquidAI--LFM3-1.7B-GGUF . LFM3-1.7B-Q4_K_M.gguf lfm3
 mk models--LiquidAI--LFM3-1.7B-GGUF . LFM3-1.7B-QAD-Q4_0.gguf lfm3
+gsq=Qwen4-35B-A3B-GSQ-RCO # its parts beside each other, the second not there, and its tables, which are no model
+mk models--ISTA-DASLab--$gsq-GGUF . $gsq-IQ3_XXS-00001-of-00002.gguf qwen4exp
+mk models--ISTA-DASLab--$gsq-GGUF ngram Qwen4-35B-A3B-ngram-BF16.gguf qwen4exp
 HOME=$tmp/home "$lisa" models > "$tmp/models.txt"
-[ "$(wc -l < "$tmp/models.txt")" -eq 4 ] || { cat "$tmp/models.txt"; fail "models: one line per supported quant"; }
-head -1 "$tmp/models.txt" | grep -q '^unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M' || fail "models: the default first"
+default=unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M; [ "$(uname)" != Linux ] || default=ISTA-DASLab/$gsq-GGUF:IQ3_XXS
+[ "$(wc -l < "$tmp/models.txt")" -eq 5 ] || { cat "$tmp/models.txt"; fail "models: one line per supported quant"; }
+head -1 "$tmp/models.txt" | grep -q "^$default" || fail "models: the default first"
 grep -q '^LiquidAI/LFM3-1.7B-GGUF:Q4_K_M' "$tmp/models.txt" && grep -q '^LiquidAI/LFM3-1.7B-GGUF:QAD-Q4_0' "$tmp/models.txt" || { cat "$tmp/models.txt"; fail "models: files beside each other"; }
 grep -q 'Llama' "$tmp/models.txt" && fail "models: an unsupported model is listed"
 HOME=$tmp "$lisa" models 2>&1 | grep -q 'no supported model' || fail "models: empty cache"
 
-# the launcher: run (third command), the second model listed (LFM3's Q4_K_M): `lisa run -m <model> -c`
-python3 "$dir/tests/launcher.py" "$lisa" "$tmp/home" down down enter down enter > "$tmp/launch.txt"
+# the launcher: run (third command), LFM3's Q4_K_M: `lisa run -m <model> -c`
+downs=$(sed "/^LiquidAI.*:Q4_K_M/,\$d; s/.*/down/" "$tmp/models.txt")
+python3 "$dir/tests/launcher.py" "$lisa" "$tmp/home" down down enter $downs enter > "$tmp/launch.txt"
 grep -q 'What do you want to run' "$tmp/launch.txt" || { cat "$tmp/launch.txt"; fail "launcher: no command picker"; }
 grep -q 'Llama' "$tmp/launch.txt" && fail "launcher: an unsupported model is listed"
 grep -q 'run: -m LiquidAI/LFM3-1.7B-GGUF:Q4_K_M -c' "$tmp/launch.txt" || { cat "$tmp/launch.txt"; fail "launcher: run"; }

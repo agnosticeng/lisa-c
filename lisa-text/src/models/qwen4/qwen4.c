@@ -23,9 +23,11 @@ void q4_forward(int T, int out) {
     lanes_of(T);
     if (!decoding && q4_verifying) fatal("a verify forward of %d rows", T);
     gdn_start();
+    experts_start();
     kv_start(0, T);
     embed(T, G.res);
     for (int l = 0; l < NL; l++) layer(l, T);
+    experts_end(T);
     kv_end(0);
     gdn_end();
     if (!out || (out == 1 && T > 1)) mix_flush(G.res, T); // the last block's output, where no head's norm adds it to the streams
@@ -70,7 +72,7 @@ void q4_hcopy(int T, int mode, uint64_t x, uint64_t y, const int *ids) {
 }
 
 const Model qwen4 = {
-    .arch = "qwen4exp", .id = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M", .chat = &q4_chat, .eos = Q4_EOS, .eot = Q4_EOT, .mtp = 1,
+    .arch = "qwen4exp", .id = LISA_DEFAULT_MODEL, .chat = &q4_chat, .eos = Q4_EOS, .eot = Q4_EOT, .mtp = 1,
     .load = q4_load, .unload = q4_unload, .clear = q4_clear, .copy = q4_copy, .forward = q4_forward, .hold = q4_hold, .unhold = q4_unhold,
     .stash = q4_stash, .unstash = q4_unstash, .state_free = q4_state_free, .state_bytes = q4_state_bytes, .state_save = q4_state_save, .identity = q4_identity,
     .image = q4_image, .image_free = q4_image_free, .images_known = q4_images_known, .images_scan = images_scan, .images_encode = q4_images_encode,

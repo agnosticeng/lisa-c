@@ -17,7 +17,7 @@ build/slice/$(1)/lisa-core/%.o: ../lisa-core/% $$(HDR)
 build/slice/$(1)/src/%.o: src/% $$(HDR)
 	@mkdir -p $$(@D)
 	xcrun -sdk $(1) clang $$(CFLAGS) -Oz -target $$(TARGET_$(1)) -c $$< -o $$@
-build/slice/$(1)/lisa-core/src/metal/metal.m.o: $$(KERNELS)
+build/slice/$(1)/lisa-core/src/backends/metal/metal.m.o: $$(KERNELS)
 build/slice/$(1)/$$(NAME).a: $$(call slice_objects,$(1))
 	xcrun -sdk $(1) clang -target $$(TARGET_$(1)) -nostdlib -r -Wl,-exported_symbol,'$$(EXPORTED)' $$^ -o build/slice/$(1)/$$(NAME).o
 	xcrun -sdk $(1) libtool -static -o $$@ build/slice/$(1)/$$(NAME).o

@@ -1,0 +1,77 @@
+// Modified for lisa: trimmed to the kernels lisa dispatches (see NOTICE).
+#include "kernels/amd/abi/KernelABI.h"
+#include "kernels/amd/common/target_rope.h"
+
+// Target rows carry (t, h, w) positions; text rows repeat one position.
+// YaRN scales the rotated dimensions of the target's queries and keys by its
+// attention factor, so their cosines and sines (target_scale). A target row
+// holds TargetPairs pairs, those its attention rotates: Qwen3.5's
+// SPLASH_TARGET_ROPE_PAIRS, or another geometry's (ops::RoPE::addTables).
+#define ROPE_BUILD_TABLES(Name, TargetPairs)                                   \
+  KERNEL Name(                                                            \
+      global const uint *target_positions,                       \
+      global const uint *draft_positions,                        \
+      global const float *target_inverse_frequencies,            \
+      global const float *draft_inverse_frequencies,             \
+      global float *target_cosine,                               \
+      global float *target_sine,                                 \
+      global float *draft_cosine,                                \
+      global float *draft_sine,                                  \
+      const __constant RopeTableParams &params) { \
+    const uint index = thread_position<uint>(); const uint grid_size = thread_count<uint>(); LAUNCH;                                   \
+    const uint target_elements = params.target_rows * TargetPairs;             \
+    for (uint element = index; element < target_elements;                     \
+         element += grid_size) {                                               \
+      const uint row = element / TargetPairs;                                  \
+      global const uint *position = target_positions + row * 3;                \
+      const float2 rope = target_rope_pair(                                    \
+          make_uint3(position[0], position[1], position[2]),                        \
+          target_inverse_frequencies, element % TargetPairs,                   \
+          params.target_scale);                                                \
+      target_cosine[element] = rope.x;                                         \
+      target_sine[element] = rope.y;                                           \
+    }                                                                          \
+    const uint draft_elements = params.draft_rows * SPLASH_DRAFT_ROPE_PAIRS;   \
+    for (uint element = index; element < draft_elements;                       \
+         element += grid_size) {                                               \
+      const uint row = element / SPLASH_DRAFT_ROPE_PAIRS;                      \
+      const uint dim = element % SPLASH_DRAFT_ROPE_PAIRS;                      \
+      const float angle =                                                      \
+          float(draft_positions[row]) * draft_inverse_frequencies[dim];        \
+      draft_cosine[element] = cos(angle);                                      \
+      draft_sine[element] = sin(angle);                                        \
+    }                                                                          \
+  }
+ROPE_BUILD_TABLES(rope_build_tables, SPLASH_TARGET_ROPE_PAIRS)
+#undef ROPE_BUILD_TABLES
+
+// The target rows of a decode step's packed rows (RopeTreeParams), as
+// rope_build_tables makes a row at the same position: group (row, lane) of
+// TargetPairs threads, a pair each, computes the lane's row at its anchor's
+// position plus the row's depth, on every axis alike (a decode row is text),
+// into the row's place among the packed rows. A row past its lane's rows, or
+// a lane whose rows run past the step's, writes nothing.
+#define ROPE_BUILD_TREE_TABLES(Name, TargetPairs)                              \
+  KERNEL Name(                                                            \
+      global const SplashLaneRows *layout,                       \
+      global const SplashTreeRow *tree,                          \
+      global const float *target_inverse_frequencies,            \
+      global float *target_cosine,                               \
+      global float *target_sine,                                 \
+      const __constant RopeTreeParams &params) { \
+    const uint2 group = group_position<uint2>(); const uint pair = thread_index_in_group<uint>(); LAUNCH;                             \
+    const uint row = group.x, lane = group.y;                                  \
+    if (lane >= params.lanes || pair >= TargetPairs)                           \
+      return;                                                                  \
+    const SplashLaneRows rows = layout[lane];                                  \
+    if (row >= rows.rows || ulong(rows.first) + rows.rows > params.rows)       \
+      return;                                                                  \
+    const uint packed = rows.first + row;                                      \
+    const float2 rope = target_rope_pair(                                      \
+        make_uint3(params.anchors[lane] + tree[packed].depth),                      \
+        target_inverse_frequencies, pair, params.target_scale);                \
+    target_cosine[ulong(packed) * TargetPairs + pair] = rope.x;                \
+    target_sine[ulong(packed) * TargetPairs + pair] = rope.y;                  \
+  }
+ROPE_BUILD_TREE_TABLES(rope_build_tree_tables, SPLASH_TARGET_ROPE_PAIRS)
+#undef ROPE_BUILD_TREE_TABLES

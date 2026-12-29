@@ -1,7 +1,7 @@
 lisa
 
 The GGUF container, the quantized block layouts (Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL,
-IQ4_XS) and the qwen4exp computation graph follow ggml / llama.cpp
+IQ4_XS, IQ3_S, IQ3_XXS, IQ2_S, IQ2_XS, IQ2_XXS, IQ1_M and the grids of these six) and the qwen4exp computation graph follow ggml / llama.cpp
 (https://github.com/ggml-org/llama.cpp, MIT License, Copyright (c) 2023-2026 The ggml
 authors), revision 74e7f44650e264c311e777cd894e24f9847dc050 (src/models/qwen4exp.cpp,
 ggml/src/ggml-cpu/ops.cpp). In src/kernels of lisa-core and lisa-text, common/prelude.h, linear/weights.metal,
@@ -10,7 +10,7 @@ other file is Splash's own. The IQ4 code book values are those of ggml.
 
 The forwards run Metal kernels vendored from Splash
 (https://github.com/incoai/splash), revision 9075511356aaa9e16cd5efcc52b75aff50b16e06, licensed under the Apache
-License, Version 2.0; its full text is in LICENSE, after lisa's MIT licence. They are in src/kernels of
+License, Version 2.0; its full text is in LICENSE, after lisa's MIT licence. They are in src/kernels/metal of
 lisa-text and, for those lisa-image dispatches too, of lisa-core: abi/ (from Splash's runtime/metal/abi), common/ (runtime/metal/kernels/common) and, from
 runtime/metal/kernels, by subject rather than in its folders: linear/ (its decode/linear_gguf_column, decode/linear_gguf_matrix,
 shared/gguf_float, shared/gguf_linear), attention/ (shared/attention_qkv, block_indexer, kv_path_commit, rope,
@@ -21,22 +21,22 @@ formats lisa dispatches, their include paths follow this layout, and each modifi
 of every kept kernel is unchanged. lisa's host code dispatches them as
 Splash's runtime does (runtime/ops/LinearGguf.cpp, MoE.cpp; runtime/model/Qwen4ExpTarget.cpp): the hyper-connection
 norm with its deferred combine, the gguf_column and gguf_matrix projections and fused segments, the float router,
-route selection, verified grouping, expert passes and combine (lisa-text/src/models/qwen4: qwen4.c, blocks.c, gdn.c, kv.c, ple.c; lisa-core/src/core/ops.c, sp_proj and sp_fused; lisa-core/src/metal/metal.m, gpu_sp).
+route selection, verified grouping, expert passes and combine (lisa-text/src/models/qwen4: qwen4.c, blocks.c, gdn.c, kv.c, ple.c; lisa-core/src/core/ops.c, sp_proj and sp_fused; lisa-core/src/backends/metal/metal.m, gpu_sp).
 
 lisa's own kernels and host code follow Splash (Apache License 2.0) at the same revision in these parts:
-- The GGUF image of a quantized weight and its repack (lisa-core/src/kernels/linear/weights.metal, repack;
+- The GGUF image of a quantized weight and its repack (lisa-core/src/kernels/metal/linear/weights.metal, repack;
   runtime/metal/abi/GgufRepack.h, kernels/shared/gguf_repack.metal), BF16 weights in that image
   (kernels/common/quant_formats.h, FmtFloat16), and the router's weights narrowed to BF16
   (runtime/model/GgufPreparation.cpp, NarrowToBfloat16).
 - The choice of tiles and their matrix splits (lisa-core/src/core/ops.c; runtime/ops/KernelSelection.cpp), the serial
-  compute encoder and the indirect grids of the expert passes (lisa-core/src/metal/metal.m; runtime/metal/MetalBackend.mm).
-- The sharded greedy pick (lisa-text/src/kernels/model/sampling.metal, pickg and pickr; kernels/decode/sampling.metal,
+  compute encoder and the indirect grids of the expert passes (lisa-core/src/backends/metal/metal.m; runtime/metal/MetalBackend.mm).
+- The sharded greedy pick (lisa-text/src/kernels/metal/model/sampling.metal, pickg and pickr; kernels/decode/sampling.metal,
   decode_sample_argmax_sharded and _reduce).
 - The paged key/value cache, its prefix cache, the int8 cached states and the QSA indexer's use
   (lisa-text/src/models/pages.c, lisa-text/src/models/qwen4/kv.c and snapshot.c; runtime/engine/KvPool, runtime/ops/PagedAttention, BlockIndexer and
   StateCodec), and the recurrent states kept without a state per row, the kept path folded in at the start of the next
   verify from a pending tape (gdn.c; runtime/ops/GDN).
-- The DFlash2 draft (lisa-text/src/kernels/draft, lisa-text/src/models/qwen4/dflash.c): which target rows it reads
+- The DFlash2 draft (lisa-text/src/kernels/metal/draft, lisa-text/src/models/qwen4/dflash.c): which target rows it reads
   (runtime/model/Qwen4ExpTarget.cpp), the layer graph, the two-tap dynamic convolution and its weight layout, the
   context keys and values (runtime/model/DFlashDraft.cpp, kernels/decode/draft.metal), the candidate selector's edge and
   its sharded top 16 (kernels/decode/sampling.metal, draft_select_edges and draft_select_top16_sharded), the draft's
@@ -47,7 +47,7 @@ lisa's own kernels and host code follow Splash (Apache License 2.0) at the same 
   runtime/model/StepCosts.cpp), the acceptance model and the lookup rates, with their fitted tables (accept.c;
   VerifyBudget, LookupAcceptance), the draft layers run ahead and the rows capped by the tokens left (dflash.c;
   runtime/model/Runtime.cpp).
-- LFM3's attention over a prompt (lisa-text/src/kernels/model/lfm3.metal, l3_prompt; kernels/shared/dense_attention,
+- LFM3's attention over a prompt (lisa-text/src/kernels/metal/model/lfm3.metal, l3_prompt; kernels/shared/dense_attention,
   revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d).
 - Images (revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d): the vision tower's graph and tile choice
   (lisa-text/src/models/qwen4/vision.c; runtime/ops/Vision.cpp, DenseLinear), the images' rows and RoPE positions in a
@@ -55,16 +55,24 @@ lisa's own kernels and host code follow Splash (Apache License 2.0) at the same 
   the data URLs a server takes (lisa-serve/src/render.c; server/images.py). The resize follows Pillow's bicubic filter
   (https://github.com/python-pillow/Pillow, MIT-CMU License), written anew.
 
-LFM3 (lisa-text/src/models/lfm3, lisa-text/src/kernels/model/lfm3.metal): the graph follows llama.cpp's
+LFM3 (lisa-text/src/models/lfm3, lisa-text/src/kernels/metal/model/lfm3.metal): the graph follows llama.cpp's
 (src/models/lfm3.cpp, MIT License, revision cbb75a96b7249f211300db455ea02178a7859c14) and Hugging Face transformers'
 (modeling_lfm3.py, Apache License 2.0, Copyright 2026 The HuggingFace Team); its attention over one row, l3_step, derives
 from MLX's sdpa_vector (https://github.com/ml-explore/mlx, MIT License, Copyright (c) 2023 Apple Inc.); the rest is
 written for this project.
 
-lisa-image dispatches the dense projections and the vision tower above. Its im_attention (lisa-image/src/kernels/image/attention.metal) is
+lisa-image dispatches the dense projections and the vision tower above. Its im_attention (lisa-image/src/kernels/metal/image/attention.metal) is
 derived from Splash's dense_attention (Apache License 2.0, revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d). Its model
 graphs follow Hugging Face's diffusers (https://github.com/huggingface/diffusers, Apache License 2.0; the QwenImage21
 pipeline, its transformer and its VAE) and transformers (Apache License 2.0; Qwen3-VL), and its noise PyTorch's CPU
 generator (https://github.com/pytorch/pytorch, BSD-3-Clause). Its resize follows Pillow's Lanczos filter; all are written anew.
 
 The model weights are not part of this repository; see the checkpoint's own licence.
+
+The AMD backend (lisa-core/src/backends/hsa) has a launch wait for the launches before it in the kernel's own prologue, on a
+counter in the card's memory, after Radiance's r4d_chain.h (Apache License 2.0); the code is lisa's.
+
+The kernels for AMD cards (src/kernels/amd of lisa-core and lisa-text) are those of src/kernels/metal rewritten in C++ for
+OpenCL, Splash's included (modified files, Apache License 2.0; everything said above of a kernel holds for its namesake
+there). common/opencl.h and matmul.h, common/column_dot.h and steps.h, model/hyper_mix, experts/route, expert_passes and
+expert_trades are lisa's.

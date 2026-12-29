@@ -1,5 +1,5 @@
 // lisa-code tools: read, write, edit, bash. Writes stay inside the project root: write and edit check every path,
-// and bash runs under a macOS sandbox profile that only allows writing to the root, the repository's git
+// and bash runs under a sandbox (macOS: sandbox-exec; Linux: Landlock) that only allows writing to the root, the repository's git
 // directory, temporary directories and the extra directories given with --allow.
 #pragma once
 #include "util.h"

@@ -92,6 +92,11 @@ static const struct { uint32_t bytes, unit; } buffers[] = {BUFFERS(ROW)}, sessio
 static size_t pool_bytes;
 static size_t bytes_of(const Ten *t) { return (size_t)rowb(t) * t->ne[1] * t->ne[2] * t->ne[3]; }
 static int as_stored(const Ten *t) { return t == W.temb || strstr(t->name, "indexer") || (t->f == draft_file && t->ty != 40) || !img_bytes(t); }
+#ifdef __linux__
+static int far(const Ten *t) { return t == W.temb; } // a row a token: from the machine's memory, which leaves its place to the experts
+#else
+static int far(const Ten *t) { (void)t; return 0; }
+#endif
 static size_t layout(uint64_t base, int ctx, int nsess) {
     const int slots = nsess < MAXL ? nsess : MAXL;
     gcell = (uint64_t)nrec * (GC_LAYER + GR_LAYER);
@@ -105,11 +110,11 @@ static size_t layout(uint64_t base, int ctx, int nsess) {
     for (int i = 0; i < weights; i++) {
         Ten *t = weight[i];
         const int stored = as_stored(t);
-        if (t != W.ptab && (stored || t->f == draft_file)) t->to = alloc(bytes_of(t));
+        if (t != W.ptab && !far(t) && (stored || t->f == draft_file)) t->to = alloc(bytes_of(t));
     }
     for (int l = 0; l < NL + q4_block; l++) {
         Ls[l].adi->inj = alloc(4 * 4 * D * 4); Ls[l].fdi->inj = alloc(4 * 4 * D * 4);
-        Ls[l].chunk = alloc(9 * 8);
+        Ls[l].chunk = alloc(256 / EXPERT_CHUNK * 9 * 8);
         if (l < NL) Ls[l].gib = alloc(257 * D * 2);
     }
     uint64_t *at = (uint64_t *)&G;
@@ -122,13 +127,29 @@ static size_t layout(uint64_t base, int ctx, int nsess) {
 // The images, in buffers of at most 4 GB (one for all would be past what Metal gives a Mac of 32 GB), each made from its
 // part of the weight files, mapped for the GPU no longer than that: the load never holds the weights twice.
 enum { WINDOW = 512 << 20 }; // the stored bytes mapped at a time
+#ifdef __linux__
+static const size_t PART = (size_t)160 << 20; // the parts past the card's memory go to the machine's: an expert tensor each
+#else
 static const size_t PART = (size_t)4 << 30;
+#endif
 static size_t image_of(const Ten *t) { return as_stored(t) ? 0 : (img_bytes(t) + 255) & ~255ull; }
 static size_t image_bytes(void) { size_t n = 0; for (int i = 0; i < weights; i++) n += image_of(weight[i]); return n; }
+// What every token reads first, then the MTP block's experts, a draft's each, then the trunk's, whose places experts.c trades: a card that cannot hold them all keeps the first
+static int use_of(const Ten *t) {
+    if (t->ne[2] < 2) return 0;
+    for (int l = NL; l < NL + 1; l++) if (t == Ls[l].ge || t == Ls[l].ue || t == Ls[l].de) return 1;
+    return 2;
+}
+static void by_use(void) {
+    Ten *o[COUNT(weight)]; int n = 0;
+    for (int u = 0; u < 3; u++) for (int i = 0; i < weights; i++) if (use_of(weight[i]) == u) o[n++] = weight[i];
+    memcpy(weight, o, sizeof *o * (size_t)n);
+}
 static void images(void) {
+    by_use();
     for (int i = 0, to; i < weights; i = to) {
         size_t n = 0; void *h;
-        for (to = i; to < weights && n + image_of(weight[to]) <= PART; to++) n += image_of(weight[to]);
+        for (to = i; to < weights && (!n || n + image_of(weight[to]) <= PART); to++) n += image_of(weight[to]);
         uint64_t at = n ? gpu_extent(n, &h, 1) : 0;
         if (!at) fatal("cannot allocate %.1f GiB of GPU memory", (double)n / (1 << 30));
         for (; i < to; i++) if (image_of(weight[i])) weight[i]->img = at, at += image_of(weight[i]);
@@ -155,7 +176,7 @@ static void images(void) {
 // 512 (2048 rows read the experts' weights once, narrower forwards more often), then no MTP block where that was left to
 // the load. A step drops sessions first, down to `least` (the first step: to 4), then context, down to 32768 tokens (the
 // last step: to 256). A given ctx is kept unless `least` leaves it open.
-static double taken(int ctx, int nsess) { return (double)layout(0, ctx, nsess) + (double)image_bytes(); }
+static double taken(int ctx, int nsess) { const double now = (double)layout(0, ctx, nsess); return now + (double)kv_later + (double)image_bytes() + (far(W.temb) ? (double)bytes_of(W.temb) : 0); }
 static int plan(int nsess, int least, int ctx) {
     const int most = (int)kvi("qwen4exp.context_length"), want = ctx ? ctx : 131072, open = !ctx || least < nsess; // longer only when asked: every session reserves its whole context
     const int full = ((want < most ? want : most) + 255) & ~255, fair = full < 32768 ? full : 32768;
@@ -175,6 +196,9 @@ static int plan(int nsess, int least, int ctx) {
         for (int c = full; open && !fit && c >= floor; c -= 256) if (FITS(c, n)) fit = c;
     }
     if (!fit) fatal("%d sessions of %d tokens do not fit the memory: %.1f GB, of the %.1f GB that may be used", nsess, full, taken(full, nsess) / 1e9, room / 1e9);
+#ifdef __linux__ // sessions left to the load, past the eighth: only those that leave the experts their place in the card's memory
+    for (const double card = (double)gpu_near_room() - (double)image_bytes(); least < nsess && n > 8 && n > least && (double)layout(0, fit, n) > card; ) n--;
+#endif
     sess_ctx = fit;
     ram_left = (size_t)(room - taken(fit, n)); // before the layout that counts, the last
     void *none[4] = {0}; // the files are never whole in the GPU's memory
@@ -224,19 +248,20 @@ static void store(Ten *t) { // a weight into its place in the scratch
 static void injection(const Ten *t) {
     const uint8_t *b = (const uint8_t *)data(t) + 256L * rowb(t);
     float *o = host(t->inj);
-    if ((t->ty != 8 && t->ty != 13) || t->ne[1] != 260 || t->ne[0] != 4 * D) fatal("%s: unexpected type or shape", t->name);
+    if ((t->ty != 8 && t->ty != 12 && t->ty != 13) || t->ne[1] != 260 || t->ne[0] != 4 * D) fatal("%s: unexpected type or shape", t->name);
     for (int i = 0; i < 4 * 4 * D; i++) {
         if (t->ty == 8) { // Q8_0: a half scale and 32 int8 a block of 32
             const uint8_t *blk = b + i / 32 * 34;
             o[i] = (float)*(const __fp16 *)blk * (float)(int8_t)blk[2 + i % 32];
             continue;
         }
-        // Q5_K (the MTP block's), as Splash's GgufEmbedQ5K decodes it: (d sc) q - dmin m in one fused multiply-add
-        const uint8_t *blk = b + i / 256 * 176, *sc = blk + 4;
+        // Q5_K or Q4_K (the MTP block's), as Splash's GgufEmbedQ5K decodes it: (d sc) q - dmin m in one fused multiply-add
+        const int five = t->ty == 13;
+        const uint8_t *blk = b + i / 256 * (five ? 176 : 144), *sc = blk + 4;
         const int j = i % 256 / 32, l = i % 32;
         const int sv = j < 4 ? sc[j] & 63 : (sc[j + 4] & 0xF) | ((sc[j - 4] >> 6) << 4);
         const int mv = j < 4 ? sc[j + 4] & 63 : (sc[j + 4] >> 4) | ((sc[j] >> 6) << 4);
-        const int q = ((blk[48 + (j / 2) * 32 + l] >> ((j % 2) * 4)) & 15) | (((blk[16 + l] >> j) & 1) << 4);
+        const int q = ((blk[(five ? 48 : 16) + (j / 2) * 32 + l] >> ((j % 2) * 4)) & 15) | (five ? ((blk[16 + l] >> j) & 1) << 4 : 0);
         o[i] = fmaf((float)*(const __fp16 *)blk * (float)sv, (float)q, -((float)*(const __fp16 *)(blk + 2) * (float)mv));
     }
 }
@@ -251,6 +276,7 @@ static void narrow(Layer *L) {
 int q4_load(int files, int nsess, int least, int ctx, const char *draft) {
     draft_file = files;
     model_weights();
+    if (W.ptab->ty != 20 && W.ptab->ty != 8 && W.ptab->ty != 30) fatal("%s: an n-gram table of type %d; lisa reads IQ4_NL, Q8_0 and BF16", W.ptab->name, W.ptab->ty);
     if (draft) draft_weights(draft, files);
     nsess = plan(nsess, least, ctx);
     for (int l = 0; l < NL + q4_block; l++) {
@@ -259,16 +285,29 @@ int q4_load(int files, int nsess, int least, int ctx, const char *draft) {
         if (L->rec) gdn_load(L);
         if (l < NL) narrow(L);
     }
+#ifdef __linux__
+    void *at; if (!(W.temb->to = gpu_far(bytes_of(W.temb), &at))) fatal("no memory for %s", W.temb->name);
+#endif
     for (int i = 0; i < weights; i++) if (weight[i]->to) store(weight[i]);
     images();
     if (draft) munmap(fmap[files], fsz[files]), fmap[files] = NULL, fsz[files] = 0;
     // warm the PLE table without wiring it, where the memory the engine leaves holds it
+#ifdef __linux__
+    madvise(fmap[0], fsz[0], MADV_COLD); // the weights' own file, now in the GPU's memory, leaves the page cache first
+    if (ram_left > bytes_of(W.ptab)) ple_warm();
+    else madvise((void *)((uintptr_t)data(W.ptab) & ~4095ull), bytes_of(W.ptab), MADV_RANDOM); // read from the disk a row at a time: its neighbours are never needed
+#else
     if (ram_left > bytes_of(W.ptab)) madvise((void *)((uintptr_t)data(W.ptab) & ~16383ull), bytes_of(W.ptab), MADV_WILLNEED);
+#endif
 
+#ifdef __linux__
+    experts_load(NL + q4_block);
+#else
     for (int l = 0; l < NL + q4_block; l++) { // Splash's expert chunk table (moe_expert_chunk): one chunk, the gate's, up's and down's planes
         uint64_t *c = host(Ls[l].chunk);
         img_planes(Ls[l].ge, c); img_planes(Ls[l].ue, c + 3); img_planes(Ls[l].de, c + 6);
     }
+#endif
     for (int i = 0; i < 256; i++) ((uint32_t *)host(G.slots))[i] = (uint32_t)i;
     for (int i = 0; i < 3 * 256; i++) ((float *)host(G.escale))[i] = 1.f;
     for (int t = 0; t <= TM; t++) ((uint32_t *)host(G.lrows))[2 * t + 1] = (uint32_t)t; // a lane of t rows
@@ -287,7 +326,7 @@ void q4_unload(void) {
     nrec = natt = dffn = q4_verifying = q4_dflash = q4_tree = 0; q4_block = 2; memset(dtl, 0, sizeof dtl);
     gcell = capb = 0;
     memset(weight, 0, sizeof weight); weights = 0; draft_file = 0; pool_bytes = 0;
-    kv_reset(); state_reset(); ple_reset(); gdn_reset(); dflash_reset(); blocks_reset(); vision_reset(); forward_reset();
+    kv_reset(); state_reset(); ple_reset(); gdn_reset(); dflash_reset(); blocks_reset(); experts_reset(); vision_reset(); forward_reset();
 }
 
 // The chat template of the Qwen 4 GGUF, as data (see include/lisa.h).

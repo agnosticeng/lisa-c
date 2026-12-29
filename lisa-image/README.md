@@ -144,7 +144,7 @@ FLUX.2's own (`src/klein/vae.c`).
 | `src/picture.c` | The pictures of an edit: decoded by the system, resized as Pillow does |
 | `src/noise.c` | PyTorch's CPU generator, so that a seed means what it means there |
 | `src/png.c` | The PNG file, through ImageIO |
-| `src/kernels/image/` | The kernels lisa-core does not have: `attention`, `layers`, `conv`, `klein` |
+| `src/kernels/metal/image/` | The kernels lisa-core does not have: `attention`, `layers`, `conv`, `klein` |
 | `tests/` | `make test`: the noise, the PNG writer, pictures read and resized, the library's interface, the command line; no model needed. `make test-model`: the library drawing and editing several images |
 
 lisa-core's build packs the kernels, so a new identifier of Metal's library goes in `lisa-core/tools/names.txt`.

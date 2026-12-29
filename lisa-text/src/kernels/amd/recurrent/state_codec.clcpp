@@ -1,0 +1,78 @@
+// Modified for lisa: trimmed to the kernels lisa dispatches (see NOTICE).
+#include "kernels/amd/abi/KernelABI.h"
+#include "kernels/amd/common/state_codec.h"
+
+// The cached form of a GDN state's recurrent layers (ops::StateCodec,
+// common/state_codec.h's arithmetic): one thread per
+// SPLASH_STATE_CODEC_THREAD_VALUES consecutive values of a value row, two
+// threads per block of SPLASH_STATE_CODEC_BLOCK, which any even threadgroup
+// width keeps neighbours in one simdgroup.
+
+constexpr __constant uint kValues = SPLASH_STATE_CODEC_THREAD_VALUES;
+static_assert(SPLASH_STATE_CODEC_BLOCK == 2 * SPLASH_STATE_CODEC_THREAD_VALUES,
+              "a block is the values of two neighbouring threads");
+
+template <class State>
+inline void state_quantize_thread(global const State *state, global char *codes, const __constant StateCodecParams &p,
+                                  uint index, uint layer) {
+  // Both threads of a block are in or out together: threads_per_layer is
+  // even and the pairs start at even threads.
+  if (index >= p.threads_per_layer)
+    return;
+  global const State *values = reinterpret_cast<global const State *>(
+      reinterpret_cast<global const char *>(state) + ulong(layer) * p.state_layer_bytes) + ulong(index) * kValues;
+  // The block's scale from one pass over the values and their codes from a
+  // second: Apple11's compiler (macOS 27.0) crashed in register allocation
+  // when the thread held its values in an array across the shuffle.
+  uint amax = 0;
+  for (uint i = 0; i < kValues; i += 4) {
+    const float4 four = make_float4(*reinterpret_cast<global const vec<State, 4> *>(values + i));
+    amax = max(amax, max(max(state_codec_magnitude(four.x), state_codec_magnitude(four.y)),
+                         max(state_codec_magnitude(four.z), state_codec_magnitude(four.w))));
+  }
+  amax = max(amax, lane_shuffle_xor(amax, 1));
+  const bfloat scale = state_codec_scale(amax);
+  const float wide = float(scale);
+  global char *layerCodes = codes + ulong(layer) * p.codes_layer_bytes;
+  global char4 *out = reinterpret_cast<global char4 *>(layerCodes + ulong(index) * kValues);
+  for (uint i = 0; i < kValues; i += 4) {
+    const float4 four = make_float4(*reinterpret_cast<global const vec<State, 4> *>(values + i));
+    out[i / 4] = make_char4(state_code(four.x, wide), state_code(four.y, wide), state_code(four.z, wide),
+                       state_code(four.w, wide));
+  }
+  if ((index & 1) == 0)
+    reinterpret_cast<global bfloat *>(layerCodes + p.scales_offset)[index / 2] = scale;
+}
+
+template <class State>
+inline void state_dequantize_thread(global const char *codes, global State *state, const __constant StateCodecParams &p,
+                                    uint index, uint layer) {
+  if (index >= p.threads_per_layer)
+    return;
+  global const char *layerCodes = codes + ulong(layer) * p.codes_layer_bytes;
+  const float scale = float(reinterpret_cast<global const bfloat *>(layerCodes + p.scales_offset)[index / 2]);
+  global const char4 *in = reinterpret_cast<global const char4 *>(layerCodes + ulong(index) * kValues);
+  global State *values = reinterpret_cast<global State *>(reinterpret_cast<global char *>(state) +
+                                                          ulong(layer) * p.state_layer_bytes) +
+                         ulong(index) * kValues;
+  for (uint i = 0; i < kValues; i += 4)
+    *reinterpret_cast<global vec<State, 4> *>(values + i) = convert_to<vec<State, 4>>(make_float4(in[i / 4]) * scale);
+}
+
+#define STATE_CODEC_KERNELS(Suffix, State)                                                           \
+  KERNEL state_quantize##Suffix(global const State *state,                        \
+                                     global char *codes,                               \
+                                     const __constant StateCodecParams &p) { \
+    const uint2 position = thread_position<uint2>(); LAUNCH;                   \
+    state_quantize_thread<State>(state, codes, p, position.x, position.y);                           \
+  }                                                                                                  \
+  KERNEL state_dequantize##Suffix(global const char *codes,                       \
+                                       global State *state,                            \
+                                       const __constant StateCodecParams &p) { \
+    const uint2 position = thread_position<uint2>(); LAUNCH;                 \
+    state_dequantize_thread<State>(codes, state, p, position.x, position.y);                         \
+  }
+
+// The running state in fp32 (GdnStateFormat).
+STATE_CODEC_KERNELS(, float)
+#undef STATE_CODEC_KERNELS

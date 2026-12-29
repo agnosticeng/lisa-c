@@ -1,0 +1,81 @@
+// Modified for lisa: trimmed to the kernels lisa dispatches (see NOTICE).
+#include "kernels/amd/abi/KernelABI.h"
+#include "kernels/amd/abi/NgramEmbedding.h"
+#include "kernels/amd/common/activation.h"
+#include "kernels/amd/common/hyper_streams.h"
+#include "kernels/amd/common/rms_inverse.h"
+
+#include "kernels/amd/common/opencl.h"
+
+
+// The n-gram embedding (kernels/abi/NgramEmbedding.h), the Qwen4 architecture's
+// PLE (model/Qwen4Exp.hpp), over a row's fp32 hyper-connected streams
+// [rows][streams][hidden].
+
+// The gate of a row: per stream the scaled dot product of the normalized
+// key (the gathered n-gram rows' key projection) and the normalized stream,
+// through a signed square root (of at least kNgramScoreFloor) and a sigmoid,
+// gates the value projection. Writes the gated values (fp32, added to the
+// streams) and their per-stream normalization (bf16), which the dilated
+// convolution reads.
+constexpr __constant float kNgramScoreFloor = 1e-6f;
+KERNEL ngram_embedding_gate(global const bfloat *key,
+                                 global const bfloat *value,
+                                 global const float *streams,
+                                 global const float *key_norm,
+                                 global const float *query_norm,
+                                 global const float *convolution_norm,
+                                 global float *gated,
+                                 global bfloat *convolution_input,
+                                 const __constant NgramEmbeddingParams &p) {
+  const uint row = group_position<uint>(); const uint tid = thread_index_in_group<uint>(); const uint lane = lane_index<uint>(); const uint sg = subgroup_index<uint>(); LAUNCH;
+  local float scratch[kSimdgroups * kStreams];
+  if (row >= p.rows) return;
+  const uint width = p.streams * p.hidden;
+  global const bfloat *k = key + ulong(row) * width;
+  global const float *x = streams + ulong(row) * width;
+  global const bfloat *v = value + ulong(row) * p.hidden;
+  float key_sums[kStreams] = {0.0f, 0.0f, 0.0f, 0.0f}, query_sums[kStreams] = {0.0f, 0.0f, 0.0f, 0.0f};
+  for (uint s = 0; s < p.streams; ++s)
+    for (uint d = tid; d < p.hidden; d += kRowThreads) {
+      const float kv = float(k[s * p.hidden + d]), qv = x[s * p.hidden + d];
+      key_sums[s] += kv * kv;
+      query_sums[s] += qv * qv;
+    }
+  reduce_streams(key_sums, p.streams, scratch, lane, sg);
+  reduce_streams(query_sums, p.streams, scratch, lane, sg);
+  float dots[kStreams] = {0.0f, 0.0f, 0.0f, 0.0f};
+  for (uint s = 0; s < p.streams; ++s) {
+    const float ks = native_rsqrt(key_sums[s] / p.hidden + kRmsEpsilon);
+    const float qs = native_rsqrt(query_sums[s] / p.hidden + kRmsEpsilon);
+    for (uint d = tid; d < p.hidden; d += kRowThreads) {
+      const uint c = s * p.hidden + d;
+      dots[s] += (float(k[c]) * ks * key_norm[c]) * (x[c] * qs * query_norm[c]);
+    }
+  }
+  reduce_streams(dots, p.streams, scratch, lane, sg);
+  float gate[kStreams];
+  for (uint s = 0; s < p.streams; ++s) {
+    const float score = dots[s] / sqrt(float(p.hidden));
+    gate[s] = splash_sigmoid(sign(score) * sqrt(max(abs(score), kNgramScoreFloor)));
+  }
+  // The gated values' norms: every stream holds the value times one gate.
+  float value_sum = 0.0f;
+  for (uint d = tid; d < p.hidden; d += kRowThreads) {
+    const float vv = float(v[d]);
+    value_sum += vv * vv;
+  }
+  float value_sums[kStreams] = {value_sum, 0.0f, 0.0f, 0.0f};
+  reduce_streams(value_sums, 1, scratch, lane, sg);
+  global float *g = gated + ulong(row) * width;
+  global bfloat *out = convolution_input + ulong(row) * width;
+  for (uint s = 0; s < p.streams; ++s) {
+    const float cs = native_rsqrt(gate[s] * gate[s] * value_sums[0] / p.hidden + kRmsEpsilon);
+    for (uint d = tid; d < p.hidden; d += kRowThreads) {
+      const uint c = s * p.hidden + d;
+      const float gv = float(v[d]) * gate[s];
+      g[c] = gv;
+      out[c] = bfloat(gv * cs * convolution_norm[c]);
+    }
+  }
+}

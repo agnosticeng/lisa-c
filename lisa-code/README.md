@@ -59,9 +59,11 @@ the compaction. lisa never commits by itself.
 - lisa works in place, in the current directory, on the branch checked out: its edits show up in
   `git diff` like your own, and it commits nothing by itself.
 - `write` and `edit` refuse any path outside the project (the repository root), after resolving `..` and symbolic links.
-- `bash` runs under `sandbox-exec`, the macOS kernel sandbox. It can write only to the project, the
+- `bash` runs under the kernel's sandbox, `sandbox-exec` on macOS and Landlock on Linux (6.2 or later; without it lisa code
+  does not start unless `--no-sandbox` says so). It can write only to the project, the
   repository's git directory (so `git commit` works), `/dev`, the temporary directories and any
-  `--allow` directory. Reading and network access are not restricted.
+  `--allow` directory. Reading and network access are not restricted, nor on Linux
+  changes to the mode, owner and times of files elsewhere.
 - Outside a git repository, the project is the current directory.
 
 **Tools.** The model gets five tools, declared in the Qwen 4 format:

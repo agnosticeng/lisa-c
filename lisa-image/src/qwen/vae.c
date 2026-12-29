@@ -1,7 +1,7 @@
 // lisa-image: the checkpoint's VAE at a single frame, two convolutional nets. The decoder goes from h x w latents to
 // 16 h x 16 w pixels of red, green, blue and alpha: five levels of three residual blocks, four of them doubling the
 // sides. The encoder goes back, for the pictures an edit starts from: five levels of two, four of them halving the sides.
-// The residual stream is fp32; its maps are laid out in src/kernels/image/conv.metal.
+// The residual stream is fp32; its maps are laid out in src/kernels/metal/image/conv.metal.
 #include "qwen.h"
 
 enum { LEVELS = 5, MID = 1152, SMALL = 768, Z = 96 }; // Z: the latents' channels, in whole 48s
