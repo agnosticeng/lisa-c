@@ -61,7 +61,7 @@ extern size_t ram_left; // what the load left of it
 
 // head.c: a target head's logits and picks. The model sets H at its load: session 0's tokens, the sessions' samplers (8
 // words each, GSES), the logits rows, the picks of out 3 and the greedy pick's partials (32 words a row); vocabulary.
-extern struct Head { uint64_t tok, smp, lg, picks, part; int nv; } H;
+extern struct Head { uint64_t tok, smp, lg, picks, part; int nv; void *copy; } H; // copy: lg's rows as the processor reads them (HSA)
 // The picks of T rows of H.lg, row t the row table's t + row0, each by its session's sampler; out as Model.forward's (1 as
 // 2). children: a verify's rejection tests (sampling.metal, pick's p3), or 0.
 void head_pick_rows(int T, int out, int row0, uint64_t children);

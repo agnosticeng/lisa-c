@@ -399,6 +399,31 @@ static int valid(const Schema *s, const char *content, int n, int tok) {
 typedef struct { int t; float l; } Cand;
 static int by_logit(const void *a, const void *b) { const Cand *x = a, *y = b; return x->l != y->l ? (x->l < y->l ? 1 : -1) : x->t - y->t; }
 
+// The vocabulary is read in blocks of vectors: a step's drafts wait for each pick.
+#pragma GCC diagnostic ignored "-Wpsabi" // the vectors stay in this file
+enum { BLOCK = 64, LANE = 8 };
+typedef float Vf __attribute__((vector_size(4 * LANE)));
+typedef int32_t Vi __attribute__((vector_size(4 * LANE)));
+static inline Vf vload(const float *p) { Vf v; memcpy(&v, p, sizeof v); return v; }
+static inline Vf vpick(Vi m, Vf a, Vf b) { return (Vf)((m & (Vi)a) | (~m & (Vi)b)); }
+static float highest(const float *lg) { // of a block
+    Vf m = vload(lg);
+    for (int i = LANE; i < BLOCK; i += LANE) { const Vf v = vload(lg + i); m = vpick(v > m, v, m); }
+    float r = m[0];
+    for (int i = 1; i < LANE; i++) if (m[i] > r) r = m[i];
+    return r;
+}
+// exp(x) for x <= 0, to about a float's precision; 0 below -87
+static inline Vf vexp(Vf x) {
+    const Vi in = x > -87.0f;
+    x = vpick(in, x, x - x);
+    const Vi k = __builtin_convertvector(x * 1.44269504f - 0.5f, Vi); // toward 0: the nearest whole number
+    const Vf f = __builtin_convertvector(k, Vf), r = x - f * 0.693359375f + f * 2.12194440e-4f;
+    Vf p = r * 1.9841270e-4f + 1.3888889e-3f;
+    p = p * r + 8.3333333e-3f; p = p * r + 4.1666667e-2f; p = p * r + 1.6666667e-1f; p = p * r + 0.5f; p = p * r + 1.0f; p = p * r + 1.0f;
+    return (Vf)((Vi)(p * (Vf)((k + 127) << 23)) & in);
+}
+
 // The k best tokens by logit, best first, the earlier token among equals.
 static int topk(const float *lg, int nv, Cand *c, int k) {
     int n = 0;
@@ -408,6 +433,8 @@ static int topk(const float *lg, int nv, Cand *c, int k) {
         return n;
     }
     for (int t = 0; t < nv && k; t++) {
+        while (n == k && t % BLOCK == 0 && t + BLOCK <= nv && highest(lg + t) <= c[n - 1].l) t += BLOCK; // most blocks hold none
+        if (t == nv) break;
         if (n == k && lg[t] <= c[n - 1].l) continue;
         int i = n < k ? n++ : n - 1;
         for (; i > 0 && c[i - 1].l < lg[t]; i--) c[i] = c[i - 1];
@@ -415,8 +442,20 @@ static int topk(const float *lg, int nv, Cand *c, int k) {
     }
     return n;
 }
-// The sum of exp((logit - best) * inv) over the vocabulary; in float, so that it vectorizes
-static float mass(const float *lg, int nv, float best, float inv) { float z = 0; for (int t = 0; t < nv; t++) z += expf((lg[t] - best) * inv); return z; }
+// The sum of exp((logit - best) * inv) over the block at token t; over the vocabulary, block by block
+static float block_mass(const float *lg, int nv, int t, float best, float inv) {
+    float z = 0;
+    if (t + BLOCK > nv) { for (; t < nv; t++) z += expf((lg[t] - best) * inv); return z; }
+    Vf s = vexp((vload(lg + t) - best) * inv);
+    for (int i = LANE; i < BLOCK; i += LANE) s += vexp((vload(lg + t + i) - best) * inv);
+    for (int i = 0; i < LANE; i++) z += s[i];
+    return z;
+}
+static double mass(const float *lg, int nv, float best, float inv) {
+    double z = 0;
+    for (int t = 0; t < nv; t += BLOCK) z += block_mass(lg, nv, t, best, inv);
+    return z;
+}
 
 int choose(const float *lg, int nv, Sampling *sp, const Schema *s, const char *content, int n) {
     static Cand *c; static double *pr;
@@ -433,9 +472,12 @@ int choose(const float *lg, int nv, Sampling *sp, const Schema *s, const char *c
         if (!most) z = mass(lg, nv, best, inv);
         if (!most && !cut) { // the whole vocabulary, in token order; a refused draw is drawn again
             for (int tries = 0; tries < 16; tries++) {
-                float at = 0, want = (float)(unif(&sp->rng) * z);
-                int t = 0;
-                for (; t < nv - 1 && (at += expf((lg[t] - best) * inv)) < want; t++) {}
+                double want = unif(&sp->rng) * z, w;
+                int b = 0, t;
+                for (; b + BLOCK < nv && (w = block_mass(lg, nv, b, best, inv)) <= want; b += BLOCK) want -= w;
+                const int end = b + BLOCK < nv ? b + BLOCK : nv;
+                for (t = b; t < end && (want -= expf((lg[t] - best) * inv)) > 0; t++) {}
+                if (t == end) for (t = b; b < end; b++) if (lg[b] > lg[t]) t = b; // rounding ran past the block: its likeliest
                 if (!s || valid(s, content, n, t)) return t;
             }
         } else {

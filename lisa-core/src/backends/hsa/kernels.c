@@ -4,6 +4,7 @@
 // LISA_KERNELS: the source roots, read instead of what the program holds; LISA_LLD: the linker.
 #include "kernels.h"
 #include "source.h"
+#include <dlfcn.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifndef KERNEL_ROOTS
@@ -12,16 +13,29 @@
 #define FLAGS "-O3 -cl-unsafe-math-optimizations -cl-mad-enable -cl-no-signed-zeros" // not -cl-fast-relaxed-math: kernels search maxima from -infinity
 #define CALLS "-mllvm -amdgpu-function-calls=false" // everything inline: calls would need a stack
 
-// The pack: the numbers of files and of code objects, then each as its name (0 for a file), its length and its bytes, on 8 bytes
+// The pack: the numbers of files and of code objects, then each as its name (0 for a file), its length and its bytes, on 8 bytes.
+// A release holds it compressed by zstd, a tenth of its size, and unpacks it into memory at the first use.
 #ifdef KERNEL_PACK
-__asm__(".section .rodata\n.balign 16\nkernel_pack: .incbin \"" KERNEL_PACK "\"\n.balign 8\n.quad 0\n.previous\n");
-extern const uint64_t kernel_pack[] __attribute__((visibility("hidden")));
+__asm__(".section .rodata\n.balign 16\nkernel_pack: .incbin \"" KERNEL_PACK "\"\nkernel_pack_end: .byte 0\n.previous\n");
+extern const char kernel_pack[] __attribute__((visibility("hidden"))), kernel_pack_end[] __attribute__((visibility("hidden")));
+static const uint64_t *pack(void) { // libzstd opened at run time: every distribution's package manager brings it, not its headers
+    static uint64_t *p;
+    if (p) return p;
+    void *lib = dlopen("libzstd.so.1", RTLD_NOW);
+    unsigned long long (*size)(const void *, size_t) = lib ? dlsym(lib, "ZSTD_getFrameContentSize") : NULL;
+    size_t (*decode)(void *, size_t, const void *, size_t) = lib ? dlsym(lib, "ZSTD_decompress") : NULL;
+    if (!size || !decode) fatal("libzstd.so.1 is missing: the kernels are compressed with it (Ubuntu and Debian: sudo apt install libzstd1)");
+    const size_t z = (size_t)(kernel_pack_end - kernel_pack), n = size(kernel_pack, z);
+    uint64_t *to = n < 1u << 30 ? malloc(n) : NULL;
+    if (!to || decode(to, n, kernel_pack, z) != n) fatal("the kernels in the program are damaged");
+    return p = to;
+}
 #else
-static const uint64_t kernel_pack[2];
+static const uint64_t *pack(void) { static const uint64_t none[2]; return none; }
 #endif
 static const char *packed(uint64_t name, int nth, size_t *n) { // the code of that name; for name 0 the nth file
-    const uint64_t *p = kernel_pack + 2;
-    for (uint64_t i = 0; i < kernel_pack[0] + kernel_pack[1]; i++, p += 2 + (p[1] + 7) / 8)
+    const uint64_t *const all = pack(), *p = all + 2;
+    for (uint64_t i = 0; i < all[0] + all[1]; i++, p += 2 + (p[1] + 7) / 8)
         if (p[0] == name && (name || !nth--)) { *n = p[1]; return (const char *)(p + 2); }
     return NULL;
 }

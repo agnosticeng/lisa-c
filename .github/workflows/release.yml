@@ -74,7 +74,7 @@ jobs:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
       - name: Toolchain
-        run: apt-get update && apt-get install -y --no-install-recommends make gcc libc6-dev clang-21 clang lld-21 libhsa-runtime-dev rocm-device-libs-21 python3 git curl ca-certificates
+        run: apt-get update && apt-get install -y --no-install-recommends make gcc libc6-dev clang-21 clang lld-21 libhsa-runtime-dev rocm-device-libs-21 zstd python3 git curl ca-certificates
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}

@@ -190,3 +190,4 @@ const float *lisa_logits(int s) {
 
 // The pick sits at tokens[len]; the GPU wrote it before lisa_logits returned. A held next step reads it when it runs.
 void lisa_pick(int s, int tok) { if (valid(s)) sess_tokens(s)[S[s].len] = tok, S[s].draft = 0, S[s].gpick = 0; }
+void lisa_choose(int s, lisa_next_fn *next, void *ctx) { if (valid(s)) S[s].next = next, S[s].ctx = ctx; }

@@ -254,7 +254,7 @@ sharded block selection for long contexts (`block_indexer_select_hist` and the k
   submission reads what they wrote. `lisa_decode` runs 2 to 8 sessions this way;
   with more, the step is MTP's verify, whose kept rows still feed each session's draft context, so a session drafts
   well again as soon as it has room.
-  A session with `lisa_exact` runs plain steps.
+  A session with `lisa_exact` runs plain steps, or MTP's where its caller picks inside them (`lisa_choose`).
 - **Sessions:** a fork copies what its source's length uses, not its whole context. `lisa_save` writes a session to a
   file and `lisa_restore` reads it back, in this process or a later one with the same model; with a draft loaded the
   snapshot holds the draft's context ring too.

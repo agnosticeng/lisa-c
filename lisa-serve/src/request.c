@@ -155,6 +155,7 @@ static void completion(int fd, const char *body) {
     if (np >= lisa_ctx()) { error(fd, 400, "the conversation is longer than the context"); slot_free(x); return; }
     if ((x->s = start(tok, np, x->exact, &x->cached)) < 0) { error(fd, 503, lisa_error()); slot_free(x); return; }
     lisa_exact(x->s, x->exact);
+    if (x->exact) lisa_choose(x->s, choose_next, x);
     if (!x->exact) lisa_sample(x->s, &x->smp);
     if (x->no_eos || x->min_gen) lisa_min_len(x->s, x->no_eos ? INT_MAX : np + x->min_gen);
     lisa_max_len(x->s, x->max < INT_MAX - np ? np + x->max : 0); // where the completion stops at the latest

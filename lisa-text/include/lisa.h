@@ -170,7 +170,7 @@ int lisa_decode(int n, const int *sess, const lisa_sampler *smp, int *out, int *
 int lisa_next(int s);
 
 // Exact control of a session's tokens, for constrained or sampled decoding by the caller. An exact session decodes
-// without drafts, one token per lisa_decode, and keeps the logits its pending pick (the greedy next token) was taken
+// without drafts (but see lisa_choose), one token per lisa_decode, and keeps the logits its pending pick (the greedy next token) was taken
 // from: lisa_logits reads them, and lisa_pick replaces the pick before the next lisa_decode. Decode exact sessions in
 // their own lisa_decode calls of at most 8 sessions: a call that mixes in other sessions runs them without drafts.
 int lisa_vocab(void);           // logits per row
@@ -179,6 +179,14 @@ void lisa_exact(int s, int on); // 1: session s is exact until lisa_free; 0: spe
 // until the next lisa_append, lisa_decode or lisa_fork; NULL when they are not available (not exact, or overwritten).
 const float *lisa_logits(int s);
 void lisa_pick(int s, int tok); // the next lisa_decode of s returns tok as its first token and runs it
+// The same with drafts: exact session s's picks are made inside lisa_decode, by next, called once for each token the step
+// returns, in their order: it takes tok, the token that ran, and returns the one that follows, or -1 to end the step there
+// (tok was then the session's last: what follows is the caller's next lisa_append, if any). lisa_logits(s) gives next the
+// logits after tok; pick is their greedy token. A draft is kept where next returns it, so the tokens do not depend on the
+// drafts. next makes no other call on the engine's sessions. The pick after a lisa_append is still lisa_pick's. NULL:
+// lisa_pick alone, a token a step. Lasts until lisa_free.
+typedef int lisa_next_fn(void *ctx, int s, int tok, int pick);
+void lisa_choose(int s, lisa_next_fn *next, void *ctx);
 
 // Session s samples with smp (temperature > 0) inside lisa_decode, drafts and all. Without a DFlash draft a draft is
 // kept when it is the token the sampler picks, and the pick at each position is a function of its distribution, the

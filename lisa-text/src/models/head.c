@@ -21,5 +21,15 @@ void head_pick(int s, int p, int row) {
     RUN("pick", 1, 1, 1024, .p = {H.lg + (uint64_t)row * H.nv * 4, H.tok, H.smp}, .i = {H.nv, 1, 0, H.nv, model->eos, model->eot});
 }
 int *head_picks(void) { return host(H.picks); }
-float *head_logits(int row) { return (float *)host(H.lg) + (size_t)row * H.nv; }
+float *head_logits(int row) {
+#ifdef __linux__ // out of the card's memory first
+    const size_t bytes = (size_t)H.nv * 4;
+    if (gpu_near(H.lg) && (H.copy || gpu_far(DROWS * bytes, &H.copy))) {
+        float *to = (float *)H.copy + (size_t)row * H.nv;
+        gpu_read(to, H.lg + (uint64_t)row * bytes, bytes);
+        return to;
+    }
+#endif
+    return (float *)host(H.lg) + (size_t)row * H.nv;
+}
 int *sess_tokens(int s) { return host(at_session(H.tok, s)); }

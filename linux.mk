@@ -1,5 +1,5 @@
 # `make` on Linux: build/lisa (code, serve, run), for an RDNA4 Radeon (gfx1201) through HSA; lisa-image is not there yet.
-# Needs gcc 14, libhsa-runtime-dev and, for the kernels, clang and lld 21 with the ROCm device libraries.
+# Needs gcc 14, libhsa-runtime-dev and, for the kernels, clang and lld 21 with the ROCm device libraries; a release also zstd.
 # RELEASE=1: build/release/lisa, for any x86-64-v3 processor, which holds its kernels: the sources, and the code of those in
 # lisa-text/src/kernels/amd/compiled.txt. Without it the sources are read where they are, each kernel compiled at its first use.
 # make lib: lisa-text as a library with its kernels in it, build/release/liblisa-text.a and .so (lisa-text/include/lisa.h).
@@ -9,7 +9,7 @@ TEXT = $(wildcard lisa-text/src/*/*.c lisa-text/src/models/*/*.c) lisa-text/src/
 SRC = $(CORE) $(TEXT) $(wildcard lisa-code/src/*.c lisa-serve/src/*.c lisa-cli/src/*.c lisa-cli/src/ui/*.c)
 HDR = $(wildcard */include/*.h */src/*.h */src/*/*.h lisa-text/src/models/*/*.h lisa-core/src/backends/hsa/*.h lisa-core/src/backends/hsa/linux/*.h) Makefile linux.mk
 DIR = build/$(if $(RELEASE),release,linux$(if $(CHECKS),-checks))
-PACK = build/release/kernels.bin
+PACK = build/release/kernels.zst
 CFLAGS = -std=gnu2x -O2 -march=$(if $(RELEASE),x86-64-v3,native) -Wall -Wno-unused-result -Wno-format-truncation -Wno-maybe-uninitialized -fno-common -DLISA_NO_IMAGE $(if $(RELEASE),-fPIC) $(if $(CHECKS),-DLISA_CHECKS) \
   -Ilisa-core/src/backends/hsa/linux -include linux.h -Ilisa-text/include -Ilisa-cli/src -Ilisa-serve/src \
   $(if $(RELEASE),-DKERNEL_PACK='"$(PACK)"',-DKERNEL_ROOTS='"$(CURDIR)/lisa-core/src:$(CURDIR)/lisa-text/src"')
@@ -42,7 +42,8 @@ KEYS = lisa-text/src/kernels/amd/compiled.txt
 $(PACK): build/hsapack $(KEYS) $(wildcard lisa-*/src/kernels/amd/*/*)
 	@mkdir -p $(@D)
 	@mkdir -p build/cache
-	XDG_CACHE_HOME=$(CURDIR)/build/cache LISA_KERNELS=lisa-core/src:lisa-text/src build/hsapack $(KEYS) $@
+	XDG_CACHE_HOME=$(CURDIR)/build/cache LISA_KERNELS=lisa-core/src:lisa-text/src build/hsapack $(KEYS) $(@:.zst=.bin)
+	zstd -19 -qf $(@:.zst=.bin) -o $@
 build/hsapack: lisa-core/tools/hsapack.c lisa-core/src/backends/hsa/kernels.c lisa-core/src/backends/hsa/source.c $(HDR)
 	@mkdir -p build
 	gcc -std=gnu2x -D_GNU_SOURCE -O2 -Wall -Wno-format-truncation -Wno-unused-result lisa-core/tools/hsapack.c lisa-core/src/backends/hsa/kernels.c lisa-core/src/backends/hsa/source.c -o $@

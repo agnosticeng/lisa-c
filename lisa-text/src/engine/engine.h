@@ -24,8 +24,9 @@ enum { MAXS = GSES, DEPTH = 3, LANES = 8, VROWS = Q4_VROWS };
 // q4_hm row hold a draft; acc, tries: decayed counts of draft index i accepted given every earlier index was. exact: its
 // client picks (lisa_exact); until: no turn end at a position below it; upto: the length its client stops at; smp: its
 // sampler (temperature 0: greedy). ver: the version of these, gver: the one the GPU's last picks followed; gpick: the
-// pending pick is the GPU's, to be made again from its kept logits row lg (-1: none) if ver has moved since.
-extern struct Session { int live, fresh, len, draft, exact, lg, until, upto, gpick, ver, gver; lisa_sampler smp; float acc[DEPTH], tries[DEPTH]; } S[MAXS];
+// pending pick is the GPU's, to be made again from its kept logits row lg (-1: none) if ver has moved since. next, ctx: an
+// exact session's client picks inside the steps (lisa_choose), which may then draft.
+extern struct Session { int live, fresh, len, draft, exact, lg, until, upto, gpick, ver, gver; lisa_sampler smp; float acc[DEPTH], tries[DEPTH]; lisa_next_fn *next; void *ctx; } S[MAXS];
 // A step without drafts encodes the next one and holds it: the next lisa_decode of the same sessions queues it at once,
 // so the GPU does not wait for its encoding; any other use of the GPU drops it first.
 extern struct Held { int on, n, s[MAXS], len[MAXS]; } nx;
@@ -77,4 +78,5 @@ void observe_wall(int n, int total, int cap, double passes, double ms);
 int measure_steps(const char *model, const char *draft);
 void steps_reset(void); // no tables, no chances: as at the start
 void decode_reset(void); // no step walls measured (decode.c)
+void untimed(void); // other work follows the last step: its wall is not measured
 void prompt_reset(void); // no state captured (prompt.c)

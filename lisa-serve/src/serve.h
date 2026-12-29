@@ -18,7 +18,8 @@ typedef struct {
     lisa_sampler smp;
     int **images, nimages;      // the prompt's images, as lisa_image gave each: held until the request ends
     J *req;                     // the request: its tools' schemas type the call arguments
-    int exact;                  // the server picks every token (sampling, logprobs, a schema, a forced call)
+    int exact;                  // the server picks every token (sampling, logprobs, a schema, a forced call), inside the steps (choose_next)
+    const char *over; int write; // what the last step ended on: the completion's end (stop, length), or a text the server writes
     Sampling sp;
     Schema *schema;             // response_format: the content after the reasoning is this JSON (json_object: NULL)
     int json, nocalls, onecall; // json: constrained; nocalls: tool_choice none; onecall: parallel_tool_calls false
@@ -85,4 +86,5 @@ void drop_gone(void);
 extern double pass_decoded;
 extern int pass_lanes;
 void decode_step(void);
+int choose_next(void *slot, int s, int tok, int pick);
 void retire(void);

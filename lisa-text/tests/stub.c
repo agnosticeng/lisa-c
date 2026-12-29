@@ -13,7 +13,7 @@ static const char *special[] = {"<|im_start|>", "<|im_end|>", "<|endoftext|>"};
 enum { NSPEC = 3, IM_END = 257, CTX = 1 << 20, MAXS = 64 };
 
 enum { NV = 259 };
-typedef struct { int live, *tok, n, cap, *reply, nreply, at, exact, forced, until; float lg[NV]; } Sess; // forced: picked + 1
+typedef struct { int live, *tok, n, cap, *reply, nreply, at, exact, forced, until; float lg[NV]; lisa_next_fn *next; void *ctx; } Sess; // forced: picked + 1
 static Sess S[MAXS];
 static char **replies;
 static int nreplies, next_reply;
@@ -225,8 +225,7 @@ static void next_reply_if_done(Sess *x) {
     }
 }
 
-int lisa_decode(int n, const int *sess, const lisa_sampler *smp, int *out, int *nout) {
-    (void)smp;
+static int step(int n, const int *sess, int *out, int *nout) {
     for (int i = 0; i < n; i++) {
         Sess *x = &S[sess[i]];
         next_reply_if_done(x);
@@ -260,8 +259,28 @@ int lisa_next(int s) { // the first token of the next lisa_decode
     int t = x->reply[x->at];
     return lisa_eog(t) && x->n < x->until ? '.' : t;
 }
+int lisa_decode(int n, const int *sess, const lisa_sampler *smp, int *out, int *nout) {
+    (void)smp;
+    for (int i = 0; i < n; i++) {
+        Sess *x = &S[sess[i]];
+        int *to = out + i * LISA_STEP, one, t;
+        if (step(1, sess + i, to, nout + i)) return -1;
+        if (!x->next || !nout[i]) continue;
+        for (;;) { // the client's picks: those that are the script's are kept drafts
+            const int pick = x->at < x->nreply ? lisa_next(sess[i]) : 0;
+            if ((t = x->next(x->ctx, sess[i], to[nout[i] - 1], pick)) < 0) break;
+            x->forced = t + 1;
+            if (t != pick || nout[i] == LISA_STEP) break;
+            int next[LISA_STEP];
+            if (step(1, sess + i, next, &one)) return -1;
+            to[nout[i]++] = next[0];
+        }
+    }
+    return 0;
+}
 int lisa_vocab(void) { return NV; }
 void lisa_exact(int s, int on) { S[s].exact = on; }
+void lisa_choose(int s, lisa_next_fn *next, void *ctx) { S[s].next = next; S[s].ctx = ctx; }
 void lisa_min_len(int s, int len) { S[s].until = len; }
 void lisa_max_len(int s, int len) { (void)s; (void)len; } // only speed depends on it
 void lisa_sample(int s, const lisa_sampler *smp) { (void)s; (void)smp; } // the script is the sample

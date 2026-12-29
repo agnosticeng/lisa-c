@@ -176,6 +176,13 @@ static void wait_for(hsa_signal_t s) { // every wait has an end: a hung GPU stop
                                                              (unsigned long long)hsa_queue_load_read_index_scacquire(queue), (unsigned long long)hsa_queue_load_write_index_relaxed(queue));
     }
 }
+void gpu_read(void *to, uint64_t from, size_t bytes) {
+    static hsa_signal_t s;
+    if (!s.handle) ck(hsa_signal_create(1, 0, NULL, &s), "a signal");
+    hsa_signal_store_relaxed(s, 1);
+    ck(hsa_amd_memory_async_copy(to, cpu, (const void *)from, gpu, bytes, 0, NULL, s), "reading GPU memory");
+    wait_for(s);
+}
 static void push(const void *packet) { // the header last: the GPU reads a packet once it is valid
     const uint64_t i = hsa_queue_add_write_index_relaxed(queue, 1); const double t0 = now();
     while (i - hsa_queue_load_read_index_scacquire(queue) >= queue->size) if (broken || now() - t0 > WAIT_S) fatal("the GPU queue is stuck");

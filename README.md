@@ -38,7 +38,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
 - The download is 56 GB: the model, 15.5 GB, whose experts all fit a card of 16 GB, and its n-gram table, 41 GB. The table stays
   on the disk, where each token reads 16 short rows: on a fast NVMe drive it decodes as fast as from the RAM. Where unsloth's
   quants are in the cache already, their table (11.5 GB, less precise) serves without `ngram/`.
-- `lisa code` and `lisa serve` take up to 8 sessions by default; `--sessions 4` makes a lone one about 10 % faster.
+- `lisa code` and `lisa serve` take up to 8 sessions by default; `--sessions 4` makes a lone one 2 to 4 % faster.
 - Images are off by default. `lisa serve --vision` takes them as `image_url` parts (`data:` URLs), and `lisa run --image photo.jpg -p "What is this?"`
   reads one: PNG, JPEG and GIF, made smaller past a megapixel (1024 x 1024 takes about a second). They need the model's `mmproj*` file
   (0.9 GB) and about 1 GB of memory, most of it the machine's.
@@ -49,9 +49,9 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
 On a Mac, `make` needs Xcode 26. On Linux it goes through HSA alone, without ROCm's HIP:
 
 ```sh
-sudo apt install make gcc clang-21 clang lld-21 libhsa-runtime-dev rocm-device-libs-21   # Ubuntu 26.04
+sudo apt install make gcc clang-21 clang lld-21 libhsa-runtime-dev rocm-device-libs-21 zstd   # Ubuntu 26.04
 make                 # build/lisa, which compiles each kernel at its first use, into ~/.cache/lisa
-make RELEASE=1       # build/release/lisa, with its kernels compiled: it needs only libhsa-runtime64 where it runs
+make RELEASE=1       # build/release/lisa, with its kernels compiled: it needs only libhsa-runtime64 and libzstd where it runs
 make lib             # build/release/liblisa-text.so and .a
 ```
 

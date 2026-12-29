@@ -28,6 +28,7 @@ size_t gpu_near_room(void); // what the card's own memory still takes, the first
 #endif
 void gpu_reach(uint64_t a);
 uint64_t gpu_far(size_t bytes, void **host); // an extent in the machine's memory, for what the card reads little of (HSA alone)
+void gpu_read(void *to, uint64_t from, size_t bytes); // the card's memory, once written, into a gpu_far's, at PCIe's speed: the processor reads it hundreds of times slower (HSA alone)
 int gpu_near(uint64_t a);    // whether an address is in the card's own memory (HSA alone: a Mac has one memory)
 void gpu_drop(uint64_t a);   // an extent given back (the GPU idle)
 

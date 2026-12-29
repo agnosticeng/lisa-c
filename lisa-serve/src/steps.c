@@ -1,19 +1,20 @@
 // lisa serve: a pass of the loop on the model: a prompt chunk, a decode step, and the completions that end.
 #include "serve.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-// An exact session's next token, from the logits its last step or append left: sampled, or constrained to the schema
-// once the reasoning is over, with its logprob entry. 0, or -1 when the schema allows no token.
-static int pick(Slot *x) {
+// An exact session's next token, from the logits after its last: sampled, or constrained to the schema once the reasoning
+// is over, with its logprob entry; `greedy`, the engine's own, where it stands. -1 when the schema allows no token.
+static int choice(Slot *x, int greedy) {
     long c = content_at(x);
     int cons = x->json && c >= 0;
     int heal = x->nheal && !x->gen, early = x->no_eos || x->gen < x->min_gen, adjust = heal || x->count || x->nbias || early;
-    if (!cons && !adjust && x->sp.temperature <= 0 && !x->lp) return 0; // the engine's own greedy pick stands
+    if (!cons && !adjust && x->sp.temperature <= 0 && !x->lp) return greedy;
     const float *lg = lisa_logits(x->s);
-    if (!lg) return 0;
+    if (!lg) return greedy;
     int nv = lisa_vocab();
     float *masked = NULL;
     if (adjust) {
@@ -35,10 +36,15 @@ static int pick(Slot *x) {
     }
     int tok = choose(lg, nv, &x->sp, cons ? x->schema : NULL, cons ? x->text.p + c : NULL, cons ? (int)(x->text.n - c) : 0);
     if (tok < 0) { free(masked); return -1; }
-    lisa_pick(x->s, tok);
     if (x->lp) { x->pend.n = 0; logprob_entry(&x->pend, lg, nv, tok, x->top); }
     free(masked);
-    return 0;
+    return tok;
+}
+// The first, after an append: 0, or -1 when the schema allows no token
+static int pick(Slot *x) {
+    const int stands = INT_MIN, t = choice(x, stands);
+    if (t >= 0) lisa_pick(x->s, t);
+    return t == -1 ? -1 : 0;
 }
 
 // A decoded token into the slot's text, with its logprob entry when one was made.
@@ -93,6 +99,19 @@ static int close_reasoning(Slot *x) {
     if (!r) { bputs(&x->text, b.p); x->gen += k; }
     bfree(&b);
     return r;
+}
+
+// The engine asks what follows token t of an exact session, for each a step returns (lisa_choose)
+int choose_next(void *slot, int s, int t, int greedy) {
+    Slot *x = slot; (void)s;
+    if (lisa_eog(t)) { x->over = "stop"; return -1; }
+    take(x, t);
+    if (ended_by_text(x)) x->over = "stop";
+    else if (x->gen >= x->max) x->over = "length";
+    else if ((x->force && content_at(x) >= 0) || json_due(x)) x->write = 1;
+    else if ((t = choice(x, greedy)) < 0) x->over = "stop";
+    else return t;
+    return -1;
 }
 
 // The reasoning just ended and a tool call is forced: write its start for the model. 0, or -1 if the context is full.
@@ -217,7 +236,7 @@ void drop_gone(void) {
 
 double pass_decoded; int pass_lanes; // the last decode step's end and sessions (LISA_SSTAT)
 // One decode step for every running completion: the speculative ones together, the exact ones (whose tokens the
-// server picks) in groups of at most 8, each group's picks made before anything else runs the model
+// server picks, inside the step) in groups of at most 8
 void decode_step(void) {
     int idx[64], n = 0, out[64 * LISA_STEP], nout[64];
     pass_lanes = 0;
@@ -240,17 +259,17 @@ void decode_step(void) {
                     if (out[j * LISA_STEP] != x->early) fprintf(stderr, "lisa serve: %s: the first step's token differs from the one sent\n", x->id);
                     x->early = -1; k0 = 1;
                 }
-                for (int k = k0; k < nout[j] && !ended && x->gen < x->max; k++) { // accepted drafts past the cap are dropped
+                for (int k = k0; !pass && k < nout[j] && !ended && x->gen < x->max; k++) { // accepted drafts past the cap are dropped
                     int t = out[j * LISA_STEP + k];
                     if (lisa_eog(t)) { ended = 1; break; }
                     take(x, t);
                 }
-                ended |= ended_by_text(x); // also when the step ended the turn: it may hold a stop string
-                if (ended) finish(x, "stop");
+                if (!pass) ended |= ended_by_text(x); // also when the step ended the turn: it may hold a stop string
+                if (x->over) finish(x, x->over);
+                else if (ended) finish(x, "stop");
                 else if (x->gen >= x->max || lisa_len(x->s) >= lisa_ctx() - LISA_STEP) finish(x, "length");
                 else if (x->stream && stream_more(x, 0)) { fprintf(stderr, "lisa serve: %s: the client left\n", x->id); close(x->fd); x->done = 1; }
-                else if ((x->force && content_at(x) >= 0) || json_due(x)) forced[nf++] = j; // after the others' picks: it appends
-                else if (pass && pick(x)) finish(x, "stop");
+                else if (x->write) x->write = 0, forced[nf++] = j; // after the others: it appends
             }
             for (int f = 0; f < nf; f++) {
                 Slot *x = slots[idx[a + forced[f]]];

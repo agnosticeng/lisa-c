@@ -20,6 +20,7 @@ static int run_prompts(int n, const LisaPrompt *p) {
     for (int k = 0; k < n; k++)
         if (model->image && !model->images_known(p[k].s, S[p[k].s].len, p[k].tok, p[k].n)) return fail("session %d's prompt holds an image lisa_image did not make", p[k].s);
     settle(); // the GPU may still be writing these sessions' drafts
+    untimed();
     lg_none();
     for (int k = 0; k < n; k++) {
         const int s = p[k].s;

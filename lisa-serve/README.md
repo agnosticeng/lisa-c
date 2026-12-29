@@ -34,7 +34,8 @@ later prompt that starts with it restores it instead of prefilling. The oldest s
 the disk tier off).
 
 Sampling runs in the engine, on the GPU, with MTP drafts. Constraints, logprobs, penalties and `logit_bias` read the logits and pick
-each token in the server (`lisa_exact`), without drafts. `--draft incoai/Qwen4-35B-A3B-DFlash2` (a Hugging Face cache id or a
+each token in the server, inside the step (`lisa_exact`, `lisa_choose`): MTP's drafts still run, and one is kept where the server
+picks it, so the output does not depend on them. With a DFlash2 draft such a request alone decodes without drafts. `--draft incoai/Qwen4-35B-A3B-DFlash2` (a Hugging Face cache id or a
 directory) drafts with that DFlash2 draft in place of MTP: a request gains up to 16 tokens a step, alone or with up to 7 others (more requests at once decode without drafts), and prompts process
 faster (no MTP pass). The output is the same either way.
 

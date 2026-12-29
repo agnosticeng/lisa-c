@@ -73,7 +73,8 @@ uniform hashed from the seed and the position, so it is a function of the distri
 kept when it equals that token (on average with the draft's probability, as speculative sampling would). The
 same seed gives the same text whatever the batching or the draft depth. `lisa_sample` sets a session's
 sampler; `lisa_min_len` keeps a turn open (min_tokens, ignore_eos). `lisa_exact` hands the picks to the caller
-(constraints, logprobs, penalties): no drafts then.
+(constraints, logprobs, penalties): a token a step with `lisa_pick`, or with drafts when `lisa_choose` gives the
+engine a function that picks what follows each token inside the step.
 
 ## Long contexts
 
