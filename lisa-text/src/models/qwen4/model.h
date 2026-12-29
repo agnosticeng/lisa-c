@@ -196,6 +196,8 @@ int q4_images_known(int s, int len, const int *tok, int n);
 void images_scan(int s, int end);
 int q4_images_encode(int s, int from, int to, int first);
 void images_clear(int s);
+size_t vision_bytes(void); // of the card, for the tower's scratch, taken by vision_reserve at the load (HSA alone)
+void vision_reserve(void);
 void position(int s, int p, uint32_t to[3]);
 int image_rows(int T, uint64_t to);
 

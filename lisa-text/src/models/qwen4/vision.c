@@ -93,6 +93,19 @@ static void tower(size_t patches) {
     TOWER(PLACE)
     tower_patches = P;
 }
+#ifdef __linux__
+// The scratch for the largest image, taken at a load that asks for images, before the experts fill the card:
+// in the machine's memory the attention reads its keys over PCIe, many times slower. The weights, read once a layer, may lie there.
+size_t vision_bytes(void) {
+    size_t bytes = 0; const size_t P = PICTURE_MAX / 256;
+    if (!sight) return 0;
+    TOWER(SIZE)
+    return bytes;
+}
+void vision_reserve(void) { if (sight) tower(PICTURE_MAX / 256); }
+#else
+size_t vision_bytes(void) { return 0; }
+#endif
 // Splash's dense projection (ops/DenseLinear) and LayerNorm: rows of k values at x into y's rows of n, by the tile its
 // thresholds for this GPU family pick
 static void dense(Affine a, int n, int k, uint64_t x, uint64_t y, int rows, const char *then) {

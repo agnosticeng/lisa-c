@@ -51,7 +51,7 @@ lisa's own kernels and host code follow Splash (Apache License 2.0) at the same 
   revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d).
 - Images (revision 2589261feaeb32d6b50e64ae95ca90ea1c9f4e4d): the vision tower's graph and tile choice
   (lisa-text/src/models/qwen4/vision.c; runtime/ops/Vision.cpp, DenseLinear), the images' rows and RoPE positions in a
-  prompt (the same file; runtime/model/Runtime.cpp), their preparation (lisa-core/src/image/image.c; server/images.py) and
+  prompt (the same file; runtime/model/Runtime.cpp), their preparation (lisa-core/src/image/image.c and prepare.c; server/images.py) and
   the data URLs a server takes (lisa-serve/src/render.c; server/images.py). The resize follows Pillow's bicubic filter
   (https://github.com/python-pillow/Pillow, MIT-CMU License), written anew.
 
@@ -76,3 +76,6 @@ The kernels for AMD cards (src/kernels/amd of lisa-core and lisa-text) are those
 OpenCL, Splash's included (modified files, Apache License 2.0; everything said above of a kernel holds for its namesake
 there). common/opencl.h and matmul.h, common/column_dot.h and steps.h, model/hyper_mix, experts/route, expert_passes and
 expert_trades are lisa's.
+
+On Linux, pictures are decoded by stb_image v2.34 (lisa-core/src/backends/hsa/linux/stb_image.h, unmodified;
+https://github.com/nothings/stb, by Sean Barrett and others, MIT License or public domain; its text ends the file).

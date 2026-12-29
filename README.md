@@ -21,8 +21,8 @@ installs it on a Mac too), download the model, serve it:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/agnosticeng/lisa-c/main/install.sh | sh
-hf download ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF --include "*IQ3_XXS-0*.gguf" "ngram/*BF16*"
-lisa serve
+hf download ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF --include "*IQ3_XXS-0*.gguf" "ngram/*BF16*" "mmproj*"
+lisa serve           # with --vision, it reads images too
 ```
 
 `lisa serve` then answers on `http://127.0.0.1:8080/v1`, as OpenAI's API does:
@@ -39,7 +39,10 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
   on the disk, where each token reads 16 short rows: on a fast NVMe drive it decodes as fast as from the RAM. Where unsloth's
   quants are in the cache already, their table (11.5 GB, less precise) serves without `ngram/`.
 - `lisa code` and `lisa serve` take up to 8 sessions by default; `--sessions 4` makes a lone one about 10 % faster.
-- `lisa image`, LFM3 and pictures in a prompt do not work on Linux yet.
+- Images are off by default. `lisa serve --vision` takes them as `image_url` parts (`data:` URLs), and `lisa run --image photo.jpg -p "What is this?"`
+  reads one: PNG, JPEG and GIF, made smaller past a megapixel (1024 x 1024 takes about a second). They need the model's `mmproj*` file
+  (0.9 GB) and about 1 GB of memory, most of it the machine's.
+- `lisa image` and LFM3 do not work on Linux yet.
 
 ## Build
 

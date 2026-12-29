@@ -48,6 +48,7 @@ typedef struct {
 } Model;
 extern const Model qwen4, lfm3, *model; // model: the loaded one
 extern int sess_ctx; // tokens per session
+extern int sight; // the load was asked for images (lisa_config.vision)
 extern int prompt_rows; // rows of a prompt forward at most: PROWS, or fewer where the load had to save memory
 // Splash's capture of a state inside a prompt forward: cap_at[k] > 0 makes the next prompt forward (more than DROWS rows)
 // keep, in slot k, its k-th session's recurrent states after that session's row cap_at[k] - 1.

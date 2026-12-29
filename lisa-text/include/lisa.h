@@ -19,6 +19,7 @@ typedef struct {
                        // incoai/Qwen4-35B-A3B-DFlash2) in place of MTP, whose weights are then not loaded: up to 8
                        // sessions decoded together gain up to 16 tokens a step each (more decode without drafts);
                        // NULL: none
+    int vision;        // 1: the model reads images (lisa_image), with the mmproj*.gguf beside it; 0: none, and no memory for them
 } lisa_config;
 
 typedef struct {
@@ -144,12 +145,12 @@ int lisa_tokenize(const char *text, int len, int special, int *out, int cap);
 int lisa_piece(int tok, char *buf, int cap); // bytes of one token (UTF-8 may split across tokens); returns the length
 int lisa_eog(int tok);                       // 1 for tokens that end a turn: <|im_end|>, <|endoftext|>
 
-// An image (PNG, JPEG, WebP, GIF, HEIC...: the encoded file's bytes) as tokens of a prompt, written to tok; their count,
+// An image (PNG, JPEG, WebP, GIF, HEIC..., on Linux PNG, JPEG and GIF: the encoded file's bytes) as tokens of a prompt, written to tok; their count,
 // or -1 (lisa_error). They go between the template's image_open and image_close, and through every call as text tokens do:
 // they are ids below 0, the same for the same file, different for any other, so a prefix of equal tokens holds equal
 // images. The engine keeps the picture until lisa_image_free(tok), and for some time after for reuse: a lisa_append that
 // reaches rows of an image it no longer has fails. The model's vision file (mmproj-*.gguf, in the model file's directory
-// or the one above) is read at the first call, which fails without one.
+// or the one above) is read at the first call. Fails after a load without lisa_config.vision.
 enum { LISA_IMAGE_ROWS = 4096 }; // most tokens of an image
 int lisa_image(const void *data, size_t bytes, int tok[LISA_IMAGE_ROWS]);
 void lisa_image_free(const int *tok);

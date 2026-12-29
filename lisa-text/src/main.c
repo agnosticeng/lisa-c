@@ -38,7 +38,8 @@ int MAIN(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-m") && i + 1 < argc) c.model = argv[++i];
         else if (!strcmp(argv[i], "-p") && i + 1 < argc && ns < MAXS) prompts[ns++] = argv[++i];
-        else if (!strcmp(argv[i], "--image") && i + 1 < argc && np < 16) pictures[np++] = argv[++i], chat = 1;
+        else if (!strcmp(argv[i], "--image") && i + 1 < argc && np < 16) pictures[np++] = argv[++i], chat = c.vision = 1;
+        else if (!strcmp(argv[i], "--vision")) c.vision = 1; // as --image does
         else if (!strcmp(argv[i], "-n") && i + 1 < argc) ngen = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ctx") && i + 1 < argc) c.ctx = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-c")) chat = 1;

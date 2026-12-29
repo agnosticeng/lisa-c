@@ -134,14 +134,21 @@ int gguf_file(int f, const char *model, const char *quant) {
 }
 int gguf_open(const char *model) { return gguf_file(0, model, "UD-Q4_K_M"); }
 
-int gguf_vision(void) {
-    char path[1100]; glob_t g = {0};
-    snprintf(path, sizeof path, "%s/mmproj*.gguf", model_dir); // BF16 sorts before F16 and F32
-    if (glob(path, 0, 0, &g) || !g.gl_pathc) {
-        snprintf(path, sizeof path, "%s/../mmproj*.gguf", model_dir);
-        if (glob(path, 0, 0, &g) || !g.gl_pathc) fatal("no vision file (mmproj-*.gguf) beside the model: it reads no images");
+static int vision_path(char *path, size_t n) {
+    static const char *const at[2] = {"%s/mmproj*.gguf", "%s/../mmproj*.gguf"}; // BF16 sorts before F16 and F32
+    for (int i = 0; i < 2; i++) {
+        glob_t g = {0}; char all[1100]; snprintf(all, sizeof all, at[i], model_dir);
+        const int found = !glob(all, 0, 0, &g) && g.gl_pathc;
+        if (found) snprintf(path, n, "%s", g.gl_pathv[0]);
+        globfree(&g);
+        if (found) return 1;
     }
-    snprintf(path, sizeof path, "%s", g.gl_pathv[0]); globfree(&g);
+    return 0;
+}
+int gguf_sees(void) { char path[1100]; return vision_path(path, sizeof path); }
+int gguf_vision(void) {
+    char path[1100];
+    if (!vision_path(path, sizeof path)) fatal("no vision file (mmproj-*.gguf) beside the model: it reads no images");
     gguf(3, path);
     return 3;
 }

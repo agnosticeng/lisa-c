@@ -1,5 +1,4 @@
-// lisa-core: Linux's side of linux.h, and pictures, which no library reads here yet.
-#include "../../../image/image.h"
+// lisa-core: Linux's side of linux.h.
 #include <pthread.h>
 #include <unistd.h>
 
@@ -78,5 +77,3 @@ int CC_SHA256_Final(unsigned char *out, CC_SHA256_CTX *c) {
     for (int i = 0; i < 32; i++) out[i] = (uint8_t)(c->h[i / 4] >> (24 - i % 4 * 8));
     return 1;
 }
-
-const char *picture_open(const void *data, size_t bytes, Picture *out) { (void)data; (void)bytes; (void)out; return "pictures are not read on Linux yet"; }

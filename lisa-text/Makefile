@@ -2,7 +2,7 @@
 # build/liblisa-text.dylib for an app that loads it at run time (dlopen).
 # make release: what a release ships beside the .dylib, the .a and the XCFramework (../lisa-core/tools/library.mk).
 # make check: build/decode_check (see tools/decode_check.c).
-CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c image/image.c backends/metal/metal.m)
+CORE = $(addprefix ../lisa-core/src/,core/checks.c core/ops.c gguf/gguf.c tokenizer/tokenizer.c image/image.c image/prepare.c backends/metal/metal.m)
 SRC = $(wildcard src/models/*.c src/models/*/*.c) src/lisa.c $(wildcard src/engine/*.c) src/chat.c
 HDR = include/lisa.h $(wildcard src/*/*.h src/models/*.h src/models/*/*.h ../lisa-core/src/*/*.h) Makefile
 KERNELS = ../lisa-core/build/text.lzma

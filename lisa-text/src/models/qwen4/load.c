@@ -176,7 +176,7 @@ static void images(void) {
 // 512 (2048 rows read the experts' weights once, narrower forwards more often), then no MTP block where that was left to
 // the load. A step drops sessions first, down to `least` (the first step: to 4), then context, down to 32768 tokens (the
 // last step: to 256). A given ctx is kept unless `least` leaves it open.
-static double taken(int ctx, int nsess) { const double now = (double)layout(0, ctx, nsess); return now + (double)kv_later + (double)image_bytes() + (far(W.temb) ? (double)bytes_of(W.temb) : 0); }
+static double taken(int ctx, int nsess) { const double now = (double)layout(0, ctx, nsess); return now + (double)kv_later + (double)image_bytes() + (far(W.temb) ? (double)bytes_of(W.temb) : 0) + (double)vision_bytes(); }
 static int plan(int nsess, int least, int ctx) {
     const int most = (int)kvi("qwen4exp.context_length"), want = ctx ? ctx : 131072, open = !ctx || least < nsess; // longer only when asked: every session reserves its whole context
     const int full = ((want < most ? want : most) + 255) & ~255, fair = full < 32768 ? full : 32768;
@@ -197,7 +197,7 @@ static int plan(int nsess, int least, int ctx) {
     }
     if (!fit) fatal("%d sessions of %d tokens do not fit the memory: %.1f GB, of the %.1f GB that may be used", nsess, full, taken(full, nsess) / 1e9, room / 1e9);
 #ifdef __linux__ // sessions left to the load, past the eighth: only those that leave the experts their place in the card's memory
-    for (const double card = (double)gpu_near_room() - (double)image_bytes(); least < nsess && n > 8 && n > least && (double)layout(0, fit, n) > card; ) n--;
+    for (const double card = (double)gpu_near_room() - (double)image_bytes() - (double)vision_bytes(); least < nsess && n > 8 && n > least && (double)layout(0, fit, n) > card; ) n--;
 #endif
     sess_ctx = fit;
     ram_left = (size_t)(room - taken(fit, n)); // before the layout that counts, the last
@@ -287,6 +287,7 @@ int q4_load(int files, int nsess, int least, int ctx, const char *draft) {
     }
 #ifdef __linux__
     void *at; if (!(W.temb->to = gpu_far(bytes_of(W.temb), &at))) fatal("no memory for %s", W.temb->name);
+    vision_reserve();
 #endif
     for (int i = 0; i < weights; i++) if (weight[i]->to) store(weight[i]);
     images();

@@ -9,7 +9,7 @@
 
 struct Session S[MAXS];
 int lg_ticket = -1; // the submission that writes the logits rows
-int ns, mtp; // mtp: drafts per verify, 0 auto
+int ns, mtp, sight; // mtp: drafts per verify, 0 auto
 const Model *model;
 int sess_ctx, prompt_rows = PROWS, cap_at[8];
 size_t ram_left;
@@ -78,6 +78,7 @@ int lisa_tokenize(const char *text, int len, int special, int *out, int cap) {
 }
 int lisa_image(const void *data, size_t bytes, int tok[LISA_IMAGE_ROWS]) {
     const char *why;
+    if (model && model->image && !sight) return fail("images are off: start with --vision (lisa_config.vision)");
     jmp_buf jb;
     if (setjmp(jb)) { fatal_jmp = NULL; return fail("%s", fatal_msg); }
     fatal_jmp = &jb;
@@ -141,6 +142,8 @@ int lisa_load(const lisa_config *c) {
     const int files = gguf_open(c->model ? c->model : qwen4.id);
     begun = 1;
     model = model_of();
+    if ((sight = c->vision) && !model->image) fatal("%s reads no images", model->chat->name);
+    if (sight && !gguf_sees()) fatal("no vision file (mmproj-*.gguf) beside the model: it cannot read images");
     q4_block = mtp < 0 || c->draft ? 0 : mtp ? 1 : 2; // a DFlash2 draft takes the place of the MTP block at every number of sessions
     ns = model->load(files, ns, c->sessions < 0 && ns > 2 ? 2 : ns, c->ctx, c->draft);
     tok_init();
@@ -166,7 +169,7 @@ void lisa_unload(void) {
     pages_reset(); tok_free(); gguf_close();
     steps_reset(); accept_reset(); decode_reset(); cycle_clear();
     memset(S, 0, sizeof S); memset(&nx, 0, sizeof nx); memset(&H, 0, sizeof H); memset(cap_at, 0, sizeof cap_at);
-    lg_ticket = -1; ns = mtp = decoding = 0; model = NULL; sess_ctx = 0; prompt_rows = PROWS; ram_left = 0;
+    lg_ticket = -1; ns = mtp = sight = decoding = 0; model = NULL; sess_ctx = 0; prompt_rows = PROWS; ram_left = 0;
 #if TARGET_OS_IPHONE
     *death = 0;
 #endif

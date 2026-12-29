@@ -45,6 +45,13 @@ python3 "$dir/tests/launcher.py" "$lisa" "$tmp/home" down down enter $downs ente
 grep -q 'What do you want to run' "$tmp/launch.txt" || { cat "$tmp/launch.txt"; fail "launcher: no command picker"; }
 grep -q 'Llama' "$tmp/launch.txt" && fail "launcher: an unsupported model is listed"
 grep -q 'run: -m LiquidAI/LFM3-1.7B-GGUF:Q4_K_M -c' "$tmp/launch.txt" || { cat "$tmp/launch.txt"; fail "launcher: run"; }
+# serve (second) with a model that reads images: asked, and without the vision file, how to get it; LFM3 is not asked
+qwen=$(sed "/^unsloth.*:Q8_0/,\$d; s/.*/down/" "$tmp/models.txt")
+python3 "$dir/tests/launcher.py" "$lisa" "$tmp/home" down enter $qwen enter down enter > "$tmp/sees.txt"
+grep -q 'Read images' "$tmp/sees.txt" && grep -q "hf download unsloth/Qwen4-35B-A3B-GGUF --include 'mmproj" "$tmp/sees.txt" || { cat "$tmp/sees.txt"; fail "launcher: images without the vision file"; }
+python3 "$dir/tests/launcher.py" "$lisa" "$tmp/home" down enter $downs enter > "$tmp/sees.txt"
+grep -q 'Read images' "$tmp/sees.txt" && fail "launcher: LFM3 asked about images"
+"$lisa" serve --help 2>&1 | grep -q -- '--vision' || fail "serve: no --vision"
 # image (fourth): without its model, how to get it; with it, the size (768, the second), then the prompt
 python3 "$dir/tests/launcher.py" "$lisa" "$tmp/home" down down down enter > "$tmp/image.txt"
 grep -q 'hf download Qwen/Qwen-Image-2.1-Turbo' "$tmp/image.txt" || { cat "$tmp/image.txt"; fail "launcher: image without its model"; }

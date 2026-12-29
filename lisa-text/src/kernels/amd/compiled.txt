@@ -1,6 +1,8 @@
 # The kernels a release for AMD cards holds compiled (linux.mk): those that Qwen 4 35B-A3B in UD-IQ4_XS and in GSQ-RCO IQ3_XXS
-# used at every draft depth and with 1 to 8 requests at once. LISA_KEYS=file on a CHECKS=1 build records them.
+# used at every draft depth, with 1 to 8 requests at once, with prompts of 1 to 100,000 tokens (from some thousands, attention
+# picks its blocks) and with images of every size. LISA_KEYS=file on a CHECKS=1 build records them.
 argmax/1024
+attention_block_lists/256
 attention_q8_commit_kv2_vt/256
 attention_q8_qkv_kv2_g8_vt_f32/256
 attention_q8_sparse_halves_kv2_g8_vt/256
@@ -10,6 +12,22 @@ block_indexer_commit/128
 block_indexer_pending/128
 block_indexer_pool/128
 block_indexer_pool_tree/128
+block_indexer_project/128
+block_indexer_score/256
+block_indexer_score_tree/256
+block_indexer_select/1024
+block_indexer_select_tree/1024
+dense_attention_72/128
+dense_linear_m64n128s4/128
+dense_linear_m64n128s4_gelu_erf/128
+dense_linear_m64n128s4_residual/128
+dense_linear_m64n64s4/128
+dense_linear_m64n64s4_gelu_erf/128
+dense_linear_m64n64s4_gelu_tanh/128
+dense_linear_m64n64s4_residual/128
+dense_linear_m64n64s8/256
+dense_linear_m64n64s8_gelu_erf/256
+dense_linear_m64n64s8_residual/256
 embed 13/64
 embed 30/64
 experts_log/32
@@ -77,6 +95,7 @@ hyper_connection_combine_norm_streams1_2048/256
 hyper_connection_low/256
 hyper_connection_norm_loaded_2048/256
 hyper_connection_norm_streams1_2048/256
+image_rows/128
 moe_combine/256
 moe_combine_vec/32
 moe_expert_gguf_m16_down 0 0/64
@@ -170,6 +189,7 @@ moe_step_gate_up 6 14 14 14/256
 moe_step_gate_up 6 7 7 7/256
 moe_step_gate_up 6 9 9 9/256
 ngram_embedding_gate/256
+norm_layer/256
 pick/1024
 pickg/256
 pickr/32
@@ -203,4 +223,7 @@ verify_gdn_fold_exact_vh32/256
 verify_gdn_fused_vh32_f32/256
 verify_gdn_fused_vh32_f32_sg16/512
 verify_gdn_fused_vh32_f32_sg16_r16/512
+vision_patchify/256
+vision_prepare_positions/256
+vision_qkv_prepare/256
 wcopy/256

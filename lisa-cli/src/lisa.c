@@ -56,7 +56,7 @@ static void gguf_arch(const char *path, char *out, size_t cap) {
     fclose(f);
 }
 
-typedef struct { char id[256], label[160], desc[160]; int ok; } Model;
+typedef struct { char id[256], label[160], desc[160]; int ok, tower, sees; } Model; // tower: its kind reads images; sees: its vision file is there
 
 // The quant a GGUF file beside others is named for: its name after the repository's (LFM3-1.7B-Q4_K_M.gguf of
 // LFM3-1.7B-GGUF), or after the last dash.
@@ -122,6 +122,11 @@ static int cached_models(Model *m, int max) {
             gguf_arch(file, arch, sizeof arch);
             x->ok = supported(arch);
             if (!x->ok) continue;
+            x->tower = !strncmp(arch, "qwen4", 5); x->sees = 0;
+            for (int up = 0; up < 2; up++) { // where the engine looks: beside the model, then above
+                snprintf(pat, sizeof pat, "%.*s%s/mmproj*.gguf", (int)(slash - file), file, up ? "/.." : "");
+                if (!glob(pat, 0, NULL, &q)) { x->sees |= q.gl_pathc > 0; globfree(&q); }
+            }
             snprintf(x->label, sizeof x->label, "%s", x->id);
             snprintf(x->desc, sizeof x->desc, "%.1f GB · %s", gb, arch);
             n++;
@@ -204,15 +209,26 @@ static int launcher(char *argv0) {
     for (int i = 0; i < n; i++) { items[i] = m[i].label; descs[i] = m[i].desc; }
     items[n] = descs[n] = NULL;
     const char *model = LISA_DEFAULT_MODEL;
+    int images = 0;
     if (n) {
         int k = ui_pick("Which model?", items, descs, 0);
         if (k < 0) { ui_end(); return 0; }
         model = m[k].id;
+        if (c == 1 && m[k].tower) {
+            static const char *yn[] = {"no", "yes", NULL}, *about[] = {"text only, all the memory for the model", "pictures in the requests, for about 1 GB of memory", NULL};
+            if ((images = ui_pick("Read images?", yn, about, 0)) < 0) { ui_end(); return 0; }
+            if (images && !m[k].sees) {
+                ui_end();
+                fprintf(stderr, "reading images needs the model's vision file (0.9 GB):\n  hf download %.*s --include 'mmproj*BF16.gguf'\n", (int)strcspn(model, ":"), model);
+                return 1;
+            }
+        }
     } else ui_printf("  \033[38;5;246mno supported model in the Hugging Face cache; using %s\033[0m", LISA_DEFAULT_MODEL);
 
     char *args[8] = {argv0, "-m", (char *)model};
     int na = 3;
     if (c == 2) args[na++] = "-c";
+    if (images) args[na++] = "--vision";
     args[na] = NULL;
     ui_end();
     return c == 0 ? code_main(na, args) : c == 1 ? serve_main(na, args) : run_main(na, args);

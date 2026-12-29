@@ -53,17 +53,20 @@ LFM3 1.7B on an iPhone 15 Pro Max (A17 Pro, 8 GB, iOS 27.2): about 500 tokens/s 
 
 ## Images
 
-`lisa run --image photo.jpg -p "What is this?"`, `lisa_image` in the library, `image_url` parts in `lisa serve`. PNG, JPEG,
-WebP, GIF (its first frame), HEIC and whatever else macOS decodes.
+Off by default: `lisa run --image photo.jpg -p "What is this?"`, `image_url` parts in `lisa serve --vision`, `lisa_image` in the
+library after a load with `lisa_config.vision`. PNG, JPEG, WebP, GIF (its first frame), HEIC and whatever else macOS decodes; on
+Linux PNG, JPEG and GIF.
 
 - The vision tower's weights are the checkpoint's `mmproj-*.gguf`. lisa looks for it beside the model file and in the
   directory above, reads it at the first image (about 0.1 s once the file is in the page cache, 1 GB of memory) and never
-  downloads it. Text alone never loads it.
-- An image is resized to sides that are multiples of 32 pixels, 65,536 to 4,194,304 pixels in all, and gives one token
+  downloads it. A load that asks for images fails without it; text alone never loads it.
+- An image is resized to sides that are multiples of 32 pixels, 65,536 to 4,194,304 pixels in all (1,048,576 on Linux), and gives one token
   per 32 x 32 pixels: 1024 x 1024 is 1,024 tokens. The preparation matches Splash's to the byte, except for JPEG (macOS's
   decoder is not libjpeg) and pictures in colour spaces other than RGB and grey.
 - The tower runs once per image, when a prompt first reaches it: 26 ms for 512 x 512, 155 ms for 1024 x 1024, 1.6 s for
-  2048 x 2048 on an M5 Max. Its attention is over the whole image, so the time grows faster than the pixels.
+  2048 x 2048 on an M5 Max. Its attention is over the whole image, so the time grows faster than the pixels. On an
+  RX 9070 XT, prompt included: 0.12 s for 512 x 512, 1.1 s for 1024 x 1024. There its scratch (150 MB) is taken from the
+  card at the load, and its weights lie in the machine's memory when the experts fill the card's.
   Its rows are bit-identical to Splash's on Splash's five reference inputs.
 - An image's tokens are ids below 0 made of the file's digest, so cached prefixes, forks and saved states tell images
   apart with no format of their own.
@@ -113,6 +116,7 @@ make release               # build/release/liblisa-text.a and build/LisaText.xcf
 | `-c` | Chat template |
 | `--ctx` | Tokens per session (default: as many as the RAM budget allows, up to the model's 1M; 32,768 for LFM3) |
 | `--depth` | MTP drafts per verify: `auto` (default) or 0 to 3 |
+| `--image` | A picture before the prompt; repeat for several. Turns images on, as `--vision` does |
 | `--draft` | A DFlash2 draft in place of MTP: a Hugging Face cache id (`incoai/Qwen4-35B-A3B-DFlash2`), a directory or a `.safetensors` path |
 
 The RAM budget is physical RAM minus 8 GiB, and at most what macOS lets the GPU hold (`recommendedMaxWorkingSetSize`;
