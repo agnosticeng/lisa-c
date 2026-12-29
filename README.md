@@ -21,7 +21,7 @@ installs it on a Mac too), download the model, serve it:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/agnosticeng/lisa-c/main/install.sh | sh
-hf download ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF --include "*IQ3_XXS-0*.gguf" "ngram/*BF16*" "mmproj*"
+hf download ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF --include "*IQ3_XXS-0*.gguf" --include "ngram/*BF16*" --include "mmproj*"
 lisa serve           # with --vision, it reads images too
 ```
 
